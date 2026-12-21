@@ -4,6 +4,18 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+### CI
+
+- Each job now packs the package, installs the tarball into a clean project
+  outside the repository and runs the installed CLI (`--version`, `--help`,
+  invalid command/option exit codes, bin shim, ESM import) on Ubuntu, macOS
+  and Windows.
+- Actions pinned to full commit SHAs (`actions/checkout` v7.0.1,
+  `pnpm/action-setup` v6.1.1, `actions/setup-node` v7.2.0), all on the
+  Node.js 24 runtime; `persist-credentials: false`.
+- Dependabot (npm and GitHub Actions, weekly, grouped minor/patch) and issue
+  and pull request templates.
+
 ### Added
 
 - `run --fail-if-none`: exit `6` when no test ran (no changed files or no

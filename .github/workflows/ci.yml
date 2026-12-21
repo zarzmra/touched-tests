@@ -12,12 +12,57 @@ jobs:
         os: [ubuntu-latest, macos-latest, windows-latest]
     runs-on: ${{ matrix.os }}
     steps:
-      - uses: actions/checkout@v4
-      - uses: pnpm/action-setup@v4
-      - uses: actions/setup-node@v4
+      # Actions are pinned to full commit SHAs; the comment names the release.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 24
           cache: pnpm
       - run: pnpm install --frozen-lockfile
       - run: pnpm check
       - run: pnpm coverage
+      # Test the package that would be published, not the source tree: pack
+      # it, install the tarball into a clean project outside the repository,
+      # and run the installed binary (POSIX symlink + shebang, Windows .cmd
+      # shim). The repository's dist/ is moved away first so nothing can
+      # silently resolve back to it.
+      - name: Pack, install the tarball in a clean project, run the installed CLI
+        shell: bash
+        run: |
+          set -euo pipefail
+          TMP_ROOT="$(cd "$RUNNER_TEMP" && pwd)"
+          PKG_DIR="$TMP_ROOT/pkg"
+          CLEAN="$TMP_ROOT/clean-install"
+          mkdir -p "$PKG_DIR" "$CLEAN"
+          NAME="$(node -p "require('./package.json').name")"
+          VERSION="$(node -p "require('./package.json').version")"
+          BIN="$(node -p "Object.keys(require('./package.json').bin)[0]")"
+          TARBALL="$(npm pack --silent --pack-destination "$PKG_DIR" | tail -n 1)"
+          echo "packed $TARBALL ($NAME@$VERSION, bin $BIN)"
+          mv dist "$TMP_ROOT/repository-dist-moved-away"
+          cd "$CLEAN"
+          npm init -y > /dev/null
+          npm install --no-audit --no-fund "$PKG_DIR/$TARBALL"
+          npm ls --omit=dev --all
+          expect_exit() {
+            local want="$1"; shift
+            set +e; "$@" > /dev/null 2>&1; local got=$?; set -e
+            if [ "$got" -ne "$want" ]; then echo "expected exit $want, got $got: $*"; exit 1; fi
+            echo "ok (exit $got): $*"
+          }
+          out="$(npx --no-install "$BIN" --version)"
+          if [ "$out" != "$VERSION" ]; then echo "--version printed '$out', expected '$VERSION'"; exit 1; fi
+          echo "ok: $BIN --version = $out"
+          expect_exit 0 npx --no-install "$BIN" --help
+          expect_exit 2 npx --no-install "$BIN" definitely-not-a-command
+          expect_exit 2 npx --no-install "$BIN" --definitely-not-an-option
+          if [ "$RUNNER_OS" = "Windows" ]; then
+            expect_exit 0 cmd //c "node_modules\\.bin\\$BIN.cmd --version"
+          else
+            test -x "node_modules/.bin/$BIN"
+            expect_exit 0 "node_modules/.bin/$BIN" --version
+          fi
+          node --input-type=module -e "const m = await import('$NAME'); if (!m.VERSION) process.exit(1); console.log('ok: import', '$NAME', m.VERSION)"

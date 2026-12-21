@@ -125,7 +125,7 @@ runner's process group so nothing is orphaned. See `docs/SECURITY.md`.
 
 Node.js 24+ and git. The current GitHub Actions matrix has passed on Ubuntu,
 macOS, and Windows with Node.js 24; each job runs the frozen-lockfile install,
-full check, and coverage suite. On Windows there are no POSIX signals or
+full check, and coverage suite, then packs the package with `npm pack`, installs the tarball into a clean project outside the repository (with the repository's `dist/` moved away) and runs the installed CLI through `npx` and its bin shim (`--version`, `--help`, invalid command and option exit codes). On Windows there are no POSIX signals or
 process groups, so SIGINT/SIGTERM handling terminates the runner child process
 rather than a process group. The runner is not started through a shell or a
 `.cmd` shim: its JavaScript entry point is resolved from

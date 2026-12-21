@@ -1,0 +1,5 @@
+examples/
+tests/fixtures/
+dist/
+coverage/
+pnpm-lock.yaml

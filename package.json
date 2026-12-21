@@ -1,0 +1,68 @@
+{
+  "name": "@zarzmra/testmap",
+  "version": "0.1.0",
+  "description": "Run the tests affected by your code changes.",
+  "license": "MIT",
+  "author": "zarzmra",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/zarzmra/testmap.git"
+  },
+  "homepage": "https://github.com/zarzmra/testmap#readme",
+  "bugs": {
+    "url": "https://github.com/zarzmra/testmap/issues"
+  },
+  "type": "module",
+  "packageManager": "pnpm@12.30.1",
+  "engines": {
+    "node": ">=24"
+  },
+  "bin": {
+    "testmap": "dist/cli.js"
+  },
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    }
+  },
+  "files": [
+    "dist",
+    "README.md",
+    "LICENSE"
+  ],
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "typecheck": "tsc --noEmit -p tsconfig.json",
+    "test": "vitest run",
+    "test:watch": "vitest",
+    "coverage": "vitest run --coverage",
+    "lint": "eslint .",
+    "format:check": "prettier --check .",
+    "format": "prettier --write .",
+    "check": "pnpm format:check && pnpm lint && pnpm typecheck && pnpm test && pnpm build"
+  },
+  "dependencies": {
+    "commander": "15.1.0"
+  },
+  "devDependencies": {
+    "@eslint/js": "10.0.1",
+    "@types/node": "26.6.12",
+    "@vitest/coverage-v8": "5.1.2",
+    "eslint": "10.17.0",
+    "jest": "30.5.2",
+    "prettier": "3.10.3",
+    "typescript": "6.0.3",
+    "typescript-eslint": "8.76.0",
+    "vitest": "5.1.2"
+  },
+  "keywords": [
+    "testing",
+    "vitest",
+    "jest",
+    "test-automation",
+    "developer-tools",
+    "typescript",
+    "cli"
+  ]
+}

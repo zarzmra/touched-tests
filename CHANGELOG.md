@@ -4,6 +4,20 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+### Added
+
+- `run --fail-if-none`: exit `6` when no test ran (no changed files or no
+  related tests). Without it the behavior is unchanged (exit `0` + warning).
+
+### Fixed
+
+- Related-test selection falls back to the full suite when the changed files
+  would exceed a 24,000-character command line (Windows caps a command line
+  at 32,767 characters); `MAX_COMMAND_CHARS` and `commandLength()` exported.
+- The test suite no longer produces `::error` annotations in GitHub Actions
+  from fixture runs that fail on purpose (`GITHUB_ACTIONS=false` for test
+  workers); real failures of this suite are still annotated.
+
 ### Fixed
 
 - Windows CI: runner resolution no longer spawns `.bin` shell/`.cmd` shims

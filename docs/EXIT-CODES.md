@@ -10,3 +10,8 @@
 | 5    | Execution error: runner could not start, died by a signal, or timeout                                                                                  |
 | 130  | Interrupted by SIGINT (forwarded to the runner's process group)                                                                                        |
 | 143  | Interrupted by SIGTERM (forwarded to the runner's process group)                                                                                       |
+| 6    | Only with `run --fail-if-none`: no test ran (no changed files, or no related tests); nothing was verified                                              |
+
+`--fail-if-none` is opt-in: without it, "nothing ran" keeps exiting `0` with
+a warning, as before. Use it in CI where an empty selection must not look like
+a pass.

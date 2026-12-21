@@ -102,66 +102,95 @@ export function createProgram(): Command {
     .option("--dry-run", "show the plan without executing")
     .option("--timeout <ms>", "runner timeout in milliseconds (integer, 1 to 86400000)", "600000")
     .option("--format <format>", "output format: terminal or json", "terminal")
-    .action(async (opts: CommonOpts & { all?: boolean; dryRun?: boolean; timeout: string }) => {
-      if (!validFormat(opts.format)) return;
-      let timeoutMs: number;
-      try {
-        timeoutMs = parseTimeoutMs(opts.timeout);
-      } catch (err) {
-        fail(err);
-        return;
-      }
-      try {
-        const plan = buildPlan({
-          ...(opts.base ? { base: opts.base } : {}),
-          ...(opts.runner ? { runner: opts.runner } : {}),
-          all: opts.all ?? false,
-        });
-        if (opts.dryRun) {
-          if (opts.format === "json")
-            console.log(JSON.stringify({ plan, executed: false, exitCode: 0 }, null, 2));
-          else
-            console.log(
-              formatPlan(plan, process.stdout.isTTY === true && !process.env["NO_COLOR"]) +
-                "\nDry run: nothing executed.",
-            );
-          process.exitCode = 0;
+    .option(
+      "--fail-if-none",
+      "exit 6 when no test ran (no changed files, or no related tests), instead of 0",
+    )
+    .action(
+      async (
+        opts: CommonOpts & {
+          all?: boolean;
+          dryRun?: boolean;
+          timeout: string;
+          failIfNone?: boolean;
+        },
+      ) => {
+        if (!validFormat(opts.format)) return;
+        let timeoutMs: number;
+        try {
+          timeoutMs = parseTimeoutMs(opts.timeout);
+        } catch (err) {
+          fail(err);
           return;
         }
-        if (opts.format !== "json")
-          console.log(formatPlan(plan, process.stdout.isTTY === true && !process.env["NO_COLOR"]));
-        const result = await executePlan(plan, { timeoutMs, capture: opts.format === "json" });
-        if (result.noTestsFound && !plan.fullSuite) {
-          console.error(
-            "Warning: no related tests were found for the changed files; no tests ran and nothing was verified. Use --all to run the full suite.",
-          );
-        } else if (result.noTestsFound && plan.fullSuite) {
-          console.error(
-            "Error: the full suite contains no tests; nothing was verified. Check the runner configuration.",
-          );
-        }
-        if (opts.format === "json") {
-          console.log(
-            JSON.stringify(
-              { ...result, command: displayCommand(plan.command, plan.repository) },
-              null,
-              2,
-            ),
-          );
-        } else if (result.executed) {
-          console.log(
-            `Finished in ${result.durationMs}ms. Runner exit code: ${result.runnerExitCode ?? "none"}${result.timedOut ? " (timed out)" : ""}${result.signal ? ` (interrupted by ${result.signal})` : ""}.`,
-          );
-          if (!plan.fullSuite && !result.noTestsFound)
+        try {
+          const plan = buildPlan({
+            ...(opts.base ? { base: opts.base } : {}),
+            ...(opts.runner ? { runner: opts.runner } : {}),
+            all: opts.all ?? false,
+          });
+          if (opts.dryRun) {
+            if (opts.format === "json")
+              console.log(JSON.stringify({ plan, executed: false, exitCode: 0 }, null, 2));
+            else
+              console.log(
+                formatPlan(plan, process.stdout.isTTY === true && !process.env["NO_COLOR"]) +
+                  "\nDry run: nothing executed.",
+              );
+            process.exitCode = 0;
+            return;
+          }
+          if (opts.format !== "json")
             console.log(
-              "Note: only the selected tests ran; this does not prove the full suite passes.",
+              formatPlan(plan, process.stdout.isTTY === true && !process.env["NO_COLOR"]),
             );
+          const executed = await executePlan(plan, { timeoutMs, capture: opts.format === "json" });
+          // --fail-if-none: "nothing ran" must not look like a pass in CI.
+          const noneRan = !executed.executed || executed.noTestsFound;
+          const result =
+            opts.failIfNone && noneRan && executed.exitCode === 0
+              ? { ...executed, exitCode: 6 }
+              : executed;
+          if (opts.failIfNone && noneRan && result.exitCode === 6)
+            console.error(
+              "Error: --fail-if-none: no test ran, so nothing was verified (exit 6). Use --all to run the full suite.",
+            );
+          if (result.noTestsFound && !plan.fullSuite) {
+            console.error(
+              "Warning: no related tests were found for the changed files; no tests ran and nothing was verified. Use --all to run the full suite.",
+            );
+          } else if (result.noTestsFound && plan.fullSuite) {
+            console.error(
+              "Error: the full suite contains no tests; nothing was verified. Check the runner configuration.",
+            );
+          }
+          if (opts.format === "json") {
+            console.log(
+              JSON.stringify(
+                {
+                  ...result,
+                  failIfNone: opts.failIfNone ?? false,
+                  command: displayCommand(plan.command, plan.repository),
+                },
+                null,
+                2,
+              ),
+            );
+          } else if (result.executed) {
+            console.log(
+              `Finished in ${result.durationMs}ms. Runner exit code: ${result.runnerExitCode ?? "none"}${result.timedOut ? " (timed out)" : ""}${result.signal ? ` (interrupted by ${result.signal})` : ""}.`,
+            );
+            if (!plan.fullSuite && !result.noTestsFound)
+              console.log(
+                "Note: only the selected tests ran; this does not prove the full suite passes.",
+              );
+          }
+          process.exitCode = result.exitCode;
+        } catch (err) {
+          fail(err);
         }
-        process.exitCode = result.exitCode;
-      } catch (err) {
-        fail(err);
-      }
-    });
+      },
+    );
   return program;
 }
 

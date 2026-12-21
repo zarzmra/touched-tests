@@ -361,6 +361,20 @@ function runnerBin(root: string, runner: RunnerId): string {
  * Vitest (`related --run ./--version` selects the importing test, while
  * `related --run -- ./--version` finds no changed files at all).
  */
+/**
+ * Largest runner command line (in characters, counting a separator per
+ * argument) that touched-tests passes as one argv. Windows limits a whole
+ * command line to 32,767 characters (CreateProcess); this cap leaves room for
+ * the Node binary path and quoting. Above it, selection falls back to the
+ * full suite instead of failing to spawn or silently dropping files. The
+ * same cap applies on every platform so plans are identical everywhere.
+ */
+export const MAX_COMMAND_CHARS = 24_000;
+export function commandLength(command: string[]): number {
+  // +3 per argument: separator and the quotes a Windows shim might add.
+  return command.reduce((n, part) => n + part.length + 3, 0);
+}
+
 export function safeFileArg(filePath: string): string {
   return filePath.startsWith("-") ? `./${filePath}` : filePath;
 }
@@ -414,12 +428,26 @@ export function buildPlan(options: PlanOptions = {}): Plan {
     command = fullSuiteCommand();
     note =
       "Deleted or renamed files can break tests that import them, and related-test selection cannot see those tests from the remaining files. Running the full suite instead of reporting nothing to run.";
-  } else if (runner === "vitest") {
-    strategy = "native related tests (vitest related)";
-    command = [getBin(), "related", "--run", ...changedFiles.map(safeFileArg)];
-  } else if (runner === "jest") {
-    strategy = "native related tests (jest --findRelatedTests)";
-    command = [getBin(), "--findRelatedTests", ...changedFiles.map(safeFileArg)];
+  } else if (runner === "vitest" || runner === "jest") {
+    const related =
+      runner === "vitest"
+        ? [getBin(), "related", "--run", ...changedFiles.map(safeFileArg)]
+        : [getBin(), "--findRelatedTests", ...changedFiles.map(safeFileArg)];
+    if (commandLength(related) > MAX_COMMAND_CHARS) {
+      // Too many changed files for one command line (Windows caps it at
+      // 32,767 characters). Splitting into batches would run overlapping
+      // suites and merge their results; the full suite is the safe superset.
+      fullSuite = true;
+      strategy = "full suite (too many changed files for one command line)";
+      command = fullSuiteCommand();
+      note = `The ${changedFiles.length} changed files exceed the ${MAX_COMMAND_CHARS}-character command-line limit for related-test selection. Running the full suite instead.`;
+    } else {
+      strategy =
+        runner === "vitest"
+          ? "native related tests (vitest related)"
+          : "native related tests (jest --findRelatedTests)";
+      command = related;
+    }
   } else {
     fullSuite = true;
     strategy = "full suite fallback (node:test has no related-test selection)";

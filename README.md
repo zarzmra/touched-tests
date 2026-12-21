@@ -29,7 +29,10 @@ full-suite fallback for `node --test`, which has no related-test selection.
   warning and `noTestsFound: true` in JSON — distinct from tests failing.
 - Runner detection from dependencies, config files, and the test script;
   ambiguity is an error with `--runner` to choose, never a guess.
-- `--dry-run`, `--all`, `--timeout`, terminal and JSON output.
+- `--dry-run`, `--all`, `--timeout`, `--fail-if-none`, terminal and JSON output.
+- Very large diffs fall back to the full suite instead of exceeding the
+  Windows command-line limit (32,767 characters); file names are always
+  separate argv entries, never joined through a shell.
 - Documented exit codes, runner exit code preserved in JSON.
 - No shell execution, no repository mutation, no telemetry.
 
@@ -44,29 +47,30 @@ npm install --global @zarzmra/touched-tests
 touched-tests --help
 ```
 
-To run from a source checkout instead:
+Or run it once without installing (inside a git repository whose test
+runner is installed in `node_modules`):
 
 ```sh
-pnpm install --frozen-lockfile
-pnpm build
-node dist/cli.js --help
+npx @zarzmra/touched-tests plan
 ```
 
 ## Quick start
 
 ```sh
-node dist/cli.js status
-node dist/cli.js plan
-node dist/cli.js plan --base origin/main
-node dist/cli.js run
-node dist/cli.js run --base origin/main --format json
-node dist/cli.js run --all
-node dist/cli.js run --dry-run
+touched-tests status
+touched-tests plan
+touched-tests plan --base origin/main
+touched-tests run
+touched-tests run --base origin/main --format json
+touched-tests run --base origin/main --fail-if-none   # CI: "nothing ran" fails with exit 6
+touched-tests run --all
+touched-tests run --dry-run
 ```
 
 ## Usage
 
-Exit codes: `0` success, nothing to run, or no related tests (with warning),
+Exit codes: `0` success, nothing to run, or no related tests (with warning;
+`6` instead with `--fail-if-none`),
 `1` tests failed, `2` invalid CLI usage/configuration, `3` git error (not a
 repo, missing reference, no merge base), `4` runner not detected/ambiguous,
 missing from `node_modules/.bin`, or empty full suite, `5` execution error
@@ -140,6 +144,16 @@ binary, keeping changed filenames as separate argv entries on every platform.
 
 ## Development
 
+To run from a source checkout:
+
+```sh
+pnpm install --frozen-lockfile
+pnpm build
+node dist/cli.js --help
+```
+
+Checks:
+
 ```sh
 pnpm install --frozen-lockfile
 pnpm check
@@ -163,4 +177,3 @@ MIT, Copyright (c) 2026 zarzmra.
 
 - [mcp-wiring](https://github.com/zarzmra/mcp-wiring) — diagnose, validate and troubleshoot Model Context Protocol server configurations.
 - [permission-surface](https://github.com/zarzmra/permission-surface) — audit local AI-agent permissions, configuration risks and exposed secrets.
-- [touched-tests](https://github.com/zarzmra/touched-tests) — run the tests affected by your Git changes.

@@ -213,10 +213,10 @@ export function detectRunners(root: string): RunnerId[] {
   const found: RunnerId[] = [];
   let pkg: Record<string, unknown> = {};
   try {
-    pkg = JSON.parse(readFileSync(path.join(root, "package.json"), "utf8")) as Record<
-      string,
-      unknown
-    >;
+    const parsed: unknown = JSON.parse(readFileSync(path.join(root, "package.json"), "utf8"));
+    // A package.json holding `null`, a number, or a string is malformed,
+    // not a crash: treat it as no metadata (config files may still match).
+    if (parsed !== null && typeof parsed === "object") pkg = parsed as Record<string, unknown>;
   } catch {
     // no package.json
   }
@@ -231,7 +231,7 @@ export function detectRunners(root: string): RunnerId[] {
   const scripts = (
     typeof pkg["scripts"] === "object" && pkg["scripts"] ? pkg["scripts"] : {}
   ) as Record<string, string>;
-  const testScript = scripts["test"] ?? "";
+  const testScript = typeof scripts["test"] === "string" ? scripts["test"] : "";
   const hasConfig = (names: string[]): boolean => names.some((n) => existsSync(path.join(root, n)));
   if (
     deps["vitest"] ||

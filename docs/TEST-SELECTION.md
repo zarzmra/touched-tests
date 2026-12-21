@@ -1,7 +1,36 @@
 # Test selection
 
 Changed files come from git: working tree vs `HEAD` by default (staged,
-unstaged, untracked, renames), or vs `--base <ref>` when given. Deleted files
-are reported but not passed to the runner. Selection itself is delegated to
-the runner's native module graph — this tool does not build its own graph and
-cannot guarantee dynamic dependencies are found.
+unstaged, untracked, renames), or vs the merge base with `--base <ref>` when
+given. `--base` has PR semantics: it compares from `git merge-base <ref>
+HEAD`, so if the base branch advanced after your branch forked, files only
+the base touched are not selected. Git name output is read with `-z`
+(NUL-separated, verbatim), so paths with spaces or non-ASCII characters such
+as `src/café.cjs` reach the runner intact.
+
+Selection itself is delegated to the runner's native module graph — this
+tool does not build its own graph and cannot guarantee dynamic dependencies
+are found. Changed-file arguments that start with `-` (a root file literally
+named `--version` or `--passWithNoTests`) are passed with a `./` prefix, the
+form both Jest and Vitest accept as a file rather than a flag, so a filename
+can never inject runner options. The plan prints the exact command.
+
+## Deletions and renames run the full suite
+
+Related-test selection works from files that exist. A deleted or
+renamed-away file can break tests that import it, and those tests are
+unchanged, so selection from the remaining files would never pick them.
+Reporting "nothing to run" would hide a broken suite, so any deletion or
+rename makes the plan a full-suite run, labeled as such in the plan output.
+
+## No related tests is not a failure — and not a pass either
+
+If changed files have no related tests (for example a README-only change),
+the run exits 0 with an explicit warning that no tests ran and nothing was
+verified; JSON output carries `noTestsFound: true` and the runner's own exit
+code (Jest exits 1 in this case, Vitest 0). This is deliberately distinct
+from tests failing (exit 1). If instead the full suite itself contains no
+tests at all, that is a runner/configuration problem and exits 4.
+
+`--timeout <ms>` accepts an integer from 1 to 86,400,000 (24 hours);
+anything else is a usage error (exit 2), never an overflowing timer.

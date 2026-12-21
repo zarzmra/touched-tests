@@ -12,3 +12,19 @@ All notable changes to this project will be documented in this file.
 
 - Adopted the approved product name `touched-tests` (package `@zarzmra/touched-tests`)
   before first publication; diagnostic/rule codes and behavior are unchanged.
+
+### Fixed
+
+- Adversarial-audit fixes before first publication: installed bin invoked
+  through its symlink now runs (was a silent no-op exiting 0); Commander
+  usage errors exit 2, not 1; `prepack` build and public publish access;
+  dash-leading filenames (`--version`, `--passWithNoTests`) are passed with
+  a `./` prefix and can no longer inject runner flags; git filenames are
+  read with `-z` so non-ASCII/space paths survive; `--base` compares from
+  the merge base (PR semantics); deletions/renames run the full suite
+  instead of "nothing to run"; changes with no related tests exit 0 with an
+  explicit warning and `noTestsFound` in JSON, distinct from test failures,
+  and an empty full suite exits 4; SIGINT/SIGTERM are forwarded to the
+  runner's process group (exit 130/143, no orphans); the runner binary is
+  resolved only from `node_modules/.bin`, never PATH; `--timeout` is
+  validated to 1–86,400,000 ms.

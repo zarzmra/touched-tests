@@ -1,10 +1,20 @@
 import { spawn, spawnSync } from "node:child_process";
-import { existsSync, readFileSync } from "node:fs";
+import { accessSync, constants, existsSync, readFileSync } from "node:fs";
 import path from "node:path";
 
 /** Product name approved by the owner on 2026-12-21. */
 export const TOOL_NAME = "touched-tests";
 export const VERSION = "0.1.0";
+
+/** Smallest accepted runner timeout, in milliseconds. */
+export const MIN_TIMEOUT_MS = 1;
+/**
+ * Largest accepted runner timeout, in milliseconds (24 hours). The cap keeps
+ * the value far below the `setTimeout` overflow limit (2^31 - 1 ms), above
+ * which Node fires the timer almost immediately instead of waiting.
+ */
+export const MAX_TIMEOUT_MS = 86_400_000;
+export const DEFAULT_TIMEOUT_MS = 600_000;
 
 export type RunnerId = "vitest" | "jest" | "node";
 export class TouchedTestsError extends Error {
@@ -14,6 +24,40 @@ export class TouchedTestsError extends Error {
     this.exitCode = exitCode;
   }
 }
+
+/**
+ * Validate a timeout coming from the library API. Anything that is not an
+ * integer within [MIN_TIMEOUT_MS, MAX_TIMEOUT_MS] is a usage error (exit 2),
+ * never a silently overflowing or instantly firing timer.
+ */
+export function validateTimeoutMs(timeoutMs: number): number {
+  if (!Number.isInteger(timeoutMs) || timeoutMs < MIN_TIMEOUT_MS || timeoutMs > MAX_TIMEOUT_MS) {
+    throw new TouchedTestsError(
+      `Invalid timeout ${String(timeoutMs)}. Use an integer number of milliseconds between ${MIN_TIMEOUT_MS} and ${MAX_TIMEOUT_MS} (24 hours).`,
+      2,
+    );
+  }
+  return timeoutMs;
+}
+
+/** Parse and validate a `--timeout` CLI value (decimal integer milliseconds). */
+export function parseTimeoutMs(value: string): number {
+  if (!/^[0-9]+$/.test(value)) {
+    throw new TouchedTestsError(
+      `Invalid --timeout "${value}". Use an integer number of milliseconds between ${MIN_TIMEOUT_MS} and ${MAX_TIMEOUT_MS} (24 hours).`,
+      2,
+    );
+  }
+  const parsed = Number(value);
+  if (parsed < MIN_TIMEOUT_MS || parsed > MAX_TIMEOUT_MS) {
+    throw new TouchedTestsError(
+      `Invalid --timeout "${value}". Use an integer number of milliseconds between ${MIN_TIMEOUT_MS} and ${MAX_TIMEOUT_MS} (24 hours).`,
+      2,
+    );
+  }
+  return parsed;
+}
+
 export interface Change {
   status: "added" | "modified" | "deleted" | "renamed";
   path: string;
@@ -23,6 +67,8 @@ export interface RepoStatus {
   root: string;
   branch: string;
   base?: string;
+  /** Commit `base` was compared from: `git merge-base <base> HEAD`. */
+  mergeBase?: string;
   changes: Change[];
 }
 export interface Plan {
@@ -31,6 +77,7 @@ export interface Plan {
   repository: string;
   branch: string;
   base?: string;
+  mergeBase?: string;
   changes: { added: number; modified: number; deleted: number; renamed: number; files: string[] };
   runner: RunnerId;
   strategy: string;
@@ -45,6 +92,14 @@ export interface RunResult {
   exitCode: number;
   durationMs: number;
   timedOut: boolean;
+  /**
+   * True when the runner ran but no test was selected (related selection) or
+   * the full suite contains no tests at all. Distinguishes "nothing was
+   * verified" from both "tests passed" and "tests failed".
+   */
+  noTestsFound: boolean;
+  /** Signal (SIGINT/SIGTERM) received by this process and forwarded to the runner, if any. */
+  signal: string | null;
 }
 
 function git(cwd: string, args: string[]): { status: number; stdout: string; stderr: string } {
@@ -68,6 +123,37 @@ export function parseNameStatus(text: string): Change[] {
   return changes;
 }
 
+/**
+ * Parse `git diff --name-status -z` output. With `-z` every field is
+ * NUL-terminated and filenames are verbatim (no C-style quoting), so paths
+ * with spaces or non-ASCII characters (e.g. `src/café.cjs`) survive intact.
+ * Format: `STATUS\0path\0`, renames/copies: `R100\0from\0to\0`.
+ */
+export function parseNameStatusZ(text: string): Change[] {
+  const fields = text.split("\0");
+  const changes: Change[] = [];
+  let i = 0;
+  while (i < fields.length) {
+    const code = fields[i] as string;
+    i++;
+    if (!code) continue;
+    if (code.startsWith("R") || code.startsWith("C")) {
+      const from = fields[i];
+      const to = fields[i + 1];
+      i += 2;
+      if (from && to) changes.push({ status: "renamed", from, path: to });
+    } else {
+      const filePath = fields[i];
+      i++;
+      if (!filePath) continue;
+      if (code === "A") changes.push({ status: "added", path: filePath });
+      else if (code === "D") changes.push({ status: "deleted", path: filePath });
+      else changes.push({ status: "modified", path: filePath });
+    }
+  }
+  return changes;
+}
+
 export function getStatus(cwd: string, base?: string): RepoStatus {
   const top = git(cwd, ["rev-parse", "--show-toplevel"]);
   if (top.status !== 0)
@@ -76,6 +162,7 @@ export function getStatus(cwd: string, base?: string): RepoStatus {
   const branchOut = git(root, ["branch", "--show-current"]);
   const branch = branchOut.stdout.trim() || "(detached HEAD)";
   let changes: Change[];
+  let mergeBase: string | undefined;
   if (base) {
     const verify = git(root, ["rev-parse", "--verify", "--quiet", `${base}^{commit}`]);
     if (verify.status !== 0) {
@@ -84,23 +171,42 @@ export function getStatus(cwd: string, base?: string): RepoStatus {
         3,
       );
     }
-    changes = parseNameStatus(git(root, ["diff", "--name-status", "-M", base]).stdout);
+    // PR semantics: compare from where this branch diverged from `base`, not
+    // from the current tip of `base`. If `base` has advanced since the fork,
+    // a two-point diff would also select files this branch never touched.
+    const mb = git(root, ["merge-base", base, "HEAD"]);
+    if (mb.status !== 0 || !mb.stdout.trim()) {
+      throw new TouchedTestsError(
+        `Could not find a merge base between ${base} and HEAD (unrelated histories or no commits yet).`,
+        3,
+      );
+    }
+    mergeBase = mb.stdout.trim();
+    changes = parseNameStatusZ(git(root, ["diff", "--name-status", "-M", "-z", mergeBase]).stdout);
   } else {
     const head = git(root, ["rev-parse", "--verify", "--quiet", "HEAD"]);
     changes =
       head.status === 0
-        ? parseNameStatus(git(root, ["diff", "--name-status", "-M", "HEAD"]).stdout)
+        ? parseNameStatusZ(git(root, ["diff", "--name-status", "-M", "-z", "HEAD"]).stdout)
         : [
-            ...parseNameStatus(git(root, ["diff", "--name-status", "-M", "--cached"]).stdout),
-            ...parseNameStatus(git(root, ["diff", "--name-status", "-M"]).stdout),
+            ...parseNameStatusZ(
+              git(root, ["diff", "--name-status", "-M", "-z", "--cached"]).stdout,
+            ),
+            ...parseNameStatusZ(git(root, ["diff", "--name-status", "-M", "-z"]).stdout),
           ];
   }
-  const untracked = git(root, ["ls-files", "--others", "--exclude-standard"])
-    .stdout.split("\n")
+  const untracked = git(root, ["ls-files", "--others", "--exclude-standard", "-z"])
+    .stdout.split("\0")
     .filter(Boolean)
     .filter((p) => !changes.some((c) => c.path === p))
     .map((p): Change => ({ status: "added", path: p }));
-  return { root, branch, ...(base ? { base } : {}), changes: [...changes, ...untracked] };
+  return {
+    root,
+    branch,
+    ...(base ? { base } : {}),
+    ...(mergeBase ? { mergeBase } : {}),
+    changes: [...changes, ...untracked],
+  };
 }
 
 export function detectRunners(root: string): RunnerId[] {
@@ -180,10 +286,44 @@ export function resolveRunner(root: string, requested?: string): RunnerId {
   return detected[0] as RunnerId;
 }
 
+/**
+ * Resolve the runner executable from the project's own `node_modules/.bin`
+ * only. A `vitest`/`jest` found on an arbitrary PATH is never executed: in CI
+ * that PATH is attacker- or accident-controlled, and silently running some
+ * other binary would report success for tests that never ran.
+ */
 function runnerBin(root: string, runner: RunnerId): string {
   if (runner === "node") return process.execPath;
   const local = path.join(root, "node_modules", ".bin", runner);
-  return existsSync(local) ? local : runner;
+  if (!existsSync(local)) {
+    throw new TouchedTestsError(
+      `${runner} binary not found at node_modules/.bin/${runner}. Install the project's dependencies first (for example: pnpm install). Refusing to run a "${runner}" found on PATH.`,
+      4,
+    );
+  }
+  try {
+    accessSync(local, constants.X_OK);
+  } catch {
+    throw new TouchedTestsError(
+      `${runner} binary at node_modules/.bin/${runner} is not executable. Reinstall the project's dependencies.`,
+      4,
+    );
+  }
+  return local;
+}
+
+/**
+ * Make a repo-relative changed-file path safe to pass as a runner argument.
+ * A root file literally named `--version` or `--passWithNoTests` must reach
+ * the runner as a file, never as a flag. Prefixing `./` is the form both
+ * runners accept: verified against real Jest (`--findRelatedTests
+ * ./--version.cjs` selects the importing test; `--` also stops flag parsing
+ * but Jest then treats the value as a pattern that matches nothing) and real
+ * Vitest (`related --run ./--version` selects the importing test, while
+ * `related --run -- ./--version` finds no changed files at all).
+ */
+export function safeFileArg(filePath: string): string {
+  return filePath.startsWith("-") ? `./${filePath}` : filePath;
 }
 
 export interface PlanOptions {
@@ -206,7 +346,12 @@ export function buildPlan(options: PlanOptions = {}): Plan {
     files: status.changes.map((c) => c.path),
   };
   for (const c of status.changes) counts[c.status]++;
-  const bin = runnerBin(status.root, runner);
+  // Resolve the binary lazily: "no changes, nothing to run" must not fail
+  // just because dependencies are not installed yet.
+  let bin: string | undefined;
+  const getBin = (): string => (bin ??= runnerBin(status.root, runner));
+  const fullSuiteCommand = (): string[] =>
+    runner === "vitest" ? [getBin(), "run"] : runner === "jest" ? [getBin()] : [getBin(), "--test"];
   let command: string[] | null;
   let strategy: string;
   let fullSuite = false;
@@ -214,21 +359,32 @@ export function buildPlan(options: PlanOptions = {}): Plan {
   if (options.all) {
     fullSuite = true;
     strategy = "full suite (--all)";
-    command = runner === "vitest" ? [bin, "run"] : runner === "jest" ? [bin] : [bin, "--test"];
-  } else if (changedFiles.length === 0) {
+    command = fullSuiteCommand();
+  } else if (status.changes.length === 0) {
     strategy = "native related tests";
     command = null;
     note = "No changed files; nothing to run. Use --all to run the full suite.";
+  } else if (counts.deleted > 0 || counts.renamed > 0) {
+    // Related-test selection works from files that exist. A deleted (or
+    // renamed-away) file can break tests that import it, and those tests are
+    // unchanged, so selection from the remaining files would never pick
+    // them: reporting "nothing to run" would hide a broken suite. Run the
+    // full suite instead, and say so.
+    fullSuite = true;
+    strategy = "full suite (deleted or renamed files)";
+    command = fullSuiteCommand();
+    note =
+      "Deleted or renamed files can break tests that import them, and related-test selection cannot see those tests from the remaining files. Running the full suite instead of reporting nothing to run.";
   } else if (runner === "vitest") {
     strategy = "native related tests (vitest related)";
-    command = [bin, "related", "--run", ...changedFiles];
+    command = [getBin(), "related", "--run", ...changedFiles.map(safeFileArg)];
   } else if (runner === "jest") {
     strategy = "native related tests (jest --findRelatedTests)";
-    command = [bin, "--findRelatedTests", ...changedFiles];
+    command = [getBin(), "--findRelatedTests", ...changedFiles.map(safeFileArg)];
   } else {
     fullSuite = true;
     strategy = "full suite fallback (node:test has no related-test selection)";
-    command = [bin, "--test"];
+    command = [getBin(), "--test"];
     note =
       "Node.js test runner does not provide affected-test selection, so the full suite runs. This is a fallback, not a selection.";
   }
@@ -238,6 +394,7 @@ export function buildPlan(options: PlanOptions = {}): Plan {
     repository: status.root,
     branch: status.branch,
     ...(status.base ? { base: status.base } : {}),
+    ...(status.mergeBase ? { mergeBase: status.mergeBase } : {}),
     changes: counts,
     runner,
     strategy,
@@ -265,6 +422,7 @@ export function formatPlan(plan: Plan, color = false): string {
     "Repository",
     `  Branch: ${plan.branch}`,
     ...(plan.base ? [`  Base: ${plan.base}`] : []),
+    ...(plan.mergeBase ? [`  Merge base: ${plan.mergeBase}`] : []),
     "Changes",
     `  Modified: ${plan.changes.modified}`,
     `  Added: ${plan.changes.added}`,
@@ -284,11 +442,34 @@ export function formatPlan(plan: Plan, color = false): string {
   return lines.join("\n");
 }
 
+// eslint-disable-next-line no-control-regex
+const ANSI_PATTERN = /\x1b\[[0-9;]*m/g;
+
+/**
+ * Did the runner report that no test was selected / exists, as opposed to
+ * tests failing? Patterns are the runners' own messages (verified against
+ * Jest 30 and Vitest 5), and a run summary must be absent so a failing test
+ * that merely prints similar text is never reclassified.
+ */
+function detectNoTestsFound(runner: RunnerId, fullSuite: boolean, output: string): boolean {
+  const text = output.replace(ANSI_PATTERN, "");
+  if (runner === "jest") {
+    return /No tests found, exiting with code 1/.test(text) && !/Test Suites:/.test(text);
+  }
+  if (runner === "vitest") {
+    if (fullSuite) return /No test files found, exiting with code 1/.test(text);
+    return /No affected test files found/.test(text) && !/Test Files\s/.test(text);
+  }
+  // node --test exits 0 even when it discovers no tests.
+  return fullSuite && /(?:ℹ tests 0\b|^# tests 0$)/m.test(text);
+}
+
 export interface ExecuteOptions {
   timeoutMs?: number;
   capture?: boolean;
 }
 export async function executePlan(plan: Plan, options: ExecuteOptions = {}): Promise<RunResult> {
+  const timeoutMs = validateTimeoutMs(options.timeoutMs ?? DEFAULT_TIMEOUT_MS);
   if (!plan.command) {
     return {
       plan,
@@ -297,6 +478,8 @@ export async function executePlan(plan: Plan, options: ExecuteOptions = {}): Pro
       exitCode: 0,
       durationMs: 0,
       timedOut: false,
+      noTestsFound: false,
+      signal: null,
     };
   }
   const [bin, ...args] = plan.command as [string, ...string[]];
@@ -305,32 +488,69 @@ export async function executePlan(plan: Plan, options: ExecuteOptions = {}): Pro
     const child = spawn(bin, args, {
       cwd: plan.repository,
       shell: false,
+      // Own process group, so timeout/signal handling can reach the runner
+      // and anything it spawned instead of leaving orphans behind.
       detached: process.platform !== "win32",
-      stdio: options.capture ? "pipe" : "inherit",
+      // Always pipe (and forward live) so "no tests found" can be told apart
+      // from "tests failed" in the runner's own output.
+      stdio: "pipe",
     });
     const killTree = (signal: NodeJS.Signals): void => {
       try {
         if (child.pid && process.platform !== "win32") process.kill(-child.pid, signal);
         else child.kill(signal);
       } catch {
-        child.kill(signal);
+        try {
+          child.kill(signal);
+        } catch {
+          // already gone
+        }
       }
     };
     let timedOut = false;
+    let interruptedBy: NodeJS.Signals | null = null;
     let killTimer: NodeJS.Timeout | undefined;
-    const timeoutMs = options.timeoutMs ?? 600000;
     const timer = setTimeout(() => {
       timedOut = true;
       killTree("SIGTERM");
       killTimer = setTimeout(() => killTree("SIGKILL"), 2000);
     }, timeoutMs);
-    if (options.capture) {
-      child.stdout?.on("data", (d: Buffer) => process.stderr.write(d));
-      child.stderr?.on("data", (d: Buffer) => process.stderr.write(d));
-    }
-    child.on("error", (err) => {
+    // Forward SIGINT/SIGTERM to the runner's process group. Without this,
+    // Ctrl-C kills this process and leaves the detached runner orphaned.
+    // A second signal escalates to SIGKILL.
+    const onSignal = (signal: NodeJS.Signals): void => {
+      if (interruptedBy) {
+        killTree("SIGKILL");
+        return;
+      }
+      interruptedBy = signal;
+      killTree(signal);
+      killTimer = setTimeout(() => killTree("SIGKILL"), 5000);
+    };
+    const onSigint = (): void => onSignal("SIGINT");
+    const onSigterm = (): void => onSignal("SIGTERM");
+    process.on("SIGINT", onSigint);
+    process.on("SIGTERM", onSigterm);
+    const cleanup = (): void => {
       clearTimeout(timer);
       if (killTimer) clearTimeout(killTimer);
+      process.removeListener("SIGINT", onSigint);
+      process.removeListener("SIGTERM", onSigterm);
+    };
+    let outputTail = "";
+    const forward =
+      (target: NodeJS.WriteStream) =>
+      (d: Buffer): void => {
+        target.write(d);
+        outputTail = (outputTail + d.toString("utf8")).slice(-65_536);
+      };
+    child.stdout?.on("data", forward(options.capture ? process.stderr : process.stdout));
+    child.stderr?.on("data", forward(process.stderr));
+    let settled = false;
+    child.on("error", (err) => {
+      if (settled) return;
+      settled = true;
+      cleanup();
       process.stderr.write(
         `Could not start runner "${bin}": ${err.message}. Install project dependencies first.\n`,
       );
@@ -341,20 +561,41 @@ export async function executePlan(plan: Plan, options: ExecuteOptions = {}): Pro
         exitCode: 5,
         durationMs: Date.now() - started,
         timedOut,
+        noTestsFound: false,
+        signal: interruptedBy,
       });
     });
     child.on("close", (code) => {
-      clearTimeout(timer);
-      if (killTimer) clearTimeout(killTimer);
-      const runnerExitCode = code;
-      const exitCode = timedOut ? 5 : code === 0 ? 0 : 1;
+      if (settled) return;
+      settled = true;
+      cleanup();
+      const noTestsFound = detectNoTestsFound(plan.runner, plan.fullSuite, outputTail);
+      let exitCode: number;
+      if (timedOut) exitCode = 5;
+      else if (interruptedBy === "SIGINT") exitCode = 130;
+      else if (interruptedBy === "SIGTERM") exitCode = 143;
+      else if (noTestsFound && !plan.fullSuite) {
+        // Changed files with no related tests (e.g. README only): not a test
+        // failure. Exit 0, but flagged so callers can warn that nothing was
+        // verified. Jest exits 1 here; Vitest exits 0.
+        exitCode = 0;
+      } else if (noTestsFound && plan.fullSuite) {
+        // The full suite contains no tests at all: a runner/configuration
+        // problem, not passing tests and not failing tests.
+        exitCode = 4;
+      } else if (code === 0) exitCode = 0;
+      else if (code === null)
+        exitCode = 5; // runner died by a signal we did not send
+      else exitCode = 1;
       resolve({
         plan,
         executed: true,
-        runnerExitCode,
+        runnerExitCode: code,
         exitCode,
         durationMs: Date.now() - started,
         timedOut,
+        noTestsFound,
+        signal: interruptedBy,
       });
     });
   });

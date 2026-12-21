@@ -1,5 +1,7 @@
 #!/usr/bin/env node
-import { Command } from "commander";
+import { realpathSync } from "node:fs";
+import { fileURLToPath } from "node:url";
+import { Command, CommanderError } from "commander";
 import {
   TOOL_NAME,
   VERSION,
@@ -9,6 +11,7 @@ import {
   executePlan,
   formatPlan,
   getStatus,
+  parseTimeoutMs,
 } from "./index.js";
 
 interface CommonOpts {
@@ -37,11 +40,15 @@ export function createProgram(): Command {
   program
     .name(TOOL_NAME)
     .description("Run the tests affected by your code changes.")
-    .version(VERSION);
+    .version(VERSION)
+    // Usage errors must surface as exit 2 (see docs/EXIT-CODES.md), not
+    // Commander's default 1, which here means "tests failed".
+    .exitOverride();
   program
     .command("status")
+    .exitOverride()
     .description("Show repository, branch, and changed files.")
-    .option("--base <ref>", "compare against a git reference")
+    .option("--base <ref>", "compare against the merge base with a git reference")
     .option("--format <format>", "output format: terminal or json", "terminal")
     .action((opts: CommonOpts) => {
       if (!validFormat(opts.format)) return;
@@ -50,7 +57,7 @@ export function createProgram(): Command {
         if (opts.format === "json") console.log(JSON.stringify(status, null, 2));
         else {
           console.log(
-            `Repository: ${status.root}\nBranch: ${status.branch}${status.base ? `\nBase: ${status.base}` : ""}\nChanged files: ${status.changes.length}`,
+            `Repository: ${status.root}\nBranch: ${status.branch}${status.base ? `\nBase: ${status.base}` : ""}${status.mergeBase ? `\nMerge base: ${status.mergeBase}` : ""}\nChanged files: ${status.changes.length}`,
           );
           for (const c of status.changes)
             console.log(`  ${c.status}  ${c.from ? `${c.from} -> ` : ""}${c.path}`);
@@ -61,8 +68,9 @@ export function createProgram(): Command {
     });
   program
     .command("plan")
+    .exitOverride()
     .description("Show which tests would run, without executing them.")
-    .option("--base <ref>", "compare against a git reference")
+    .option("--base <ref>", "compare against the merge base with a git reference")
     .option("--runner <name>", "vitest, jest, or node")
     .option("--all", "plan the full suite")
     .option("--format <format>", "output format: terminal or json", "terminal")
@@ -86,19 +94,21 @@ export function createProgram(): Command {
     });
   program
     .command("run")
+    .exitOverride()
     .description("Run the tests affected by your changes using the runner's native selection.")
-    .option("--base <ref>", "compare against a git reference")
+    .option("--base <ref>", "compare against the merge base with a git reference")
     .option("--runner <name>", "vitest, jest, or node")
     .option("--all", "run the full suite")
     .option("--dry-run", "show the plan without executing")
-    .option("--timeout <ms>", "runner timeout in milliseconds", "600000")
+    .option("--timeout <ms>", "runner timeout in milliseconds (integer, 1 to 86400000)", "600000")
     .option("--format <format>", "output format: terminal or json", "terminal")
     .action(async (opts: CommonOpts & { all?: boolean; dryRun?: boolean; timeout: string }) => {
       if (!validFormat(opts.format)) return;
-      const timeoutMs = Number(opts.timeout);
-      if (!Number.isFinite(timeoutMs) || timeoutMs <= 0) {
-        console.error("Invalid --timeout. Use a positive number of milliseconds.");
-        process.exitCode = 2;
+      let timeoutMs: number;
+      try {
+        timeoutMs = parseTimeoutMs(opts.timeout);
+      } catch (err) {
+        fail(err);
         return;
       }
       try {
@@ -121,6 +131,15 @@ export function createProgram(): Command {
         if (opts.format !== "json")
           console.log(formatPlan(plan, process.stdout.isTTY === true && !process.env["NO_COLOR"]));
         const result = await executePlan(plan, { timeoutMs, capture: opts.format === "json" });
+        if (result.noTestsFound && !plan.fullSuite) {
+          console.error(
+            "Warning: no related tests were found for the changed files; no tests ran and nothing was verified. Use --all to run the full suite.",
+          );
+        } else if (result.noTestsFound && plan.fullSuite) {
+          console.error(
+            "Error: the full suite contains no tests; nothing was verified. Check the runner configuration.",
+          );
+        }
         if (opts.format === "json") {
           console.log(
             JSON.stringify(
@@ -131,9 +150,9 @@ export function createProgram(): Command {
           );
         } else if (result.executed) {
           console.log(
-            `Finished in ${result.durationMs}ms. Runner exit code: ${result.runnerExitCode ?? "none"}${result.timedOut ? " (timed out)" : ""}.`,
+            `Finished in ${result.durationMs}ms. Runner exit code: ${result.runnerExitCode ?? "none"}${result.timedOut ? " (timed out)" : ""}${result.signal ? ` (interrupted by ${result.signal})` : ""}.`,
           );
-          if (!plan.fullSuite)
+          if (!plan.fullSuite && !result.noTestsFound)
             console.log(
               "Note: only the selected tests ran; this does not prove the full suite passes.",
             );
@@ -146,7 +165,32 @@ export function createProgram(): Command {
   return program;
 }
 
-const entry = process.argv[1] ?? "";
-if (entry.endsWith("cli.js") || entry.endsWith("cli.ts")) {
-  await createProgram().parseAsync(process.argv);
+/**
+ * True when this file is the process entry point. npm/pnpm install the bin
+ * as a symlink named `touched-tests`, so comparing `argv[1]` against a
+ * filename suffix would make the installed CLI a silent no-op exiting 0.
+ * Compare real paths instead, which resolves the symlink to this file.
+ */
+function isMainModule(): boolean {
+  const entry = process.argv[1];
+  if (!entry) return false;
+  try {
+    return realpathSync(entry) === realpathSync(fileURLToPath(import.meta.url));
+  } catch {
+    return false;
+  }
+}
+
+if (isMainModule()) {
+  try {
+    await createProgram().parseAsync(process.argv);
+  } catch (err) {
+    if (err instanceof CommanderError) {
+      // Help/version exit 0; every usage error (unknown command/option,
+      // missing argument, no command) is exit 2, never 1 ("tests failed").
+      process.exitCode = err.exitCode === 0 ? 0 : 2;
+    } else {
+      fail(err);
+    }
+  }
 }

@@ -20,7 +20,13 @@ full-suite fallback for `node --test`, which has no related-test selection.
 
 - `status`, `plan` (no execution), and `run` commands.
 - Changed files: modified, added, deleted, renamed, staged, unstaged, untracked.
-- `--base <ref>` for branch/PR comparisons; missing refs fail clearly (never fetches).
+- `--base <ref>` for branch/PR comparisons from the merge base
+  (`git merge-base <ref> HEAD`), so an advanced base branch does not select
+  files your branch never touched; missing refs fail clearly (never fetches).
+- Deleted or renamed files run the full suite (related selection cannot see
+  tests importing a file that no longer exists) instead of "nothing to run".
+- Changes with no related tests (e.g. README only) exit 0 with an explicit
+  warning and `noTestsFound: true` in JSON — distinct from tests failing.
 - Runner detection from dependencies, config files, and the test script;
   ambiguity is an error with `--runner` to choose, never a guess.
 - `--dry-run`, `--all`, `--timeout`, terminal and JSON output.
@@ -53,9 +59,13 @@ node dist/cli.js run --dry-run
 
 ## Usage
 
-Exit codes: `0` success or nothing to run, `1` tests failed, `2` invalid CLI
-usage/configuration, `3` git error (not a repo, missing reference), `4` runner
-not detected or ambiguous, `5` execution error or timeout.
+Exit codes: `0` success, nothing to run, or no related tests (with warning),
+`1` tests failed, `2` invalid CLI usage/configuration, `3` git error (not a
+repo, missing reference, no merge base), `4` runner not detected/ambiguous,
+missing from `node_modules/.bin`, or empty full suite, `5` execution error
+or timeout, `130`/`143` interrupted by SIGINT/SIGTERM (forwarded to the
+runner's process group). `--timeout <ms>` accepts an integer from 1 to
+86,400,000. See `docs/EXIT-CODES.md`.
 
 ## Examples
 
@@ -68,6 +78,7 @@ touched-tests
 Repository
   Branch: feature/example
   Base: origin/main
+  Merge base: <commit>
 Changes
   Modified: 1
   Added: 0
@@ -87,13 +98,17 @@ Execution
 ## Configuration
 
 None of its own. It reads `package.json` and runner config files to detect the
-runner, and uses the runner binary from `node_modules/.bin` when present.
+runner, and executes only the runner binary from the project's
+`node_modules/.bin` — never a `vitest`/`jest` found on PATH. If the local
+binary is missing it fails with exit 4; install dependencies first.
 
 ## Security
 
-Only the detected runner binary is spawned, with an argument array and no
-shell. Git is read-only here: no fetch, commit, checkout, reset, or stash.
-See `docs/SECURITY.md`.
+Only the project's own `node_modules/.bin` runner binary is spawned, with an
+argument array and no shell; dash-leading filenames are passed with a `./`
+prefix so they cannot inject runner flags. Git is read-only here: no fetch,
+commit, checkout, reset, or stash. SIGINT/SIGTERM are forwarded to the
+runner's process group so nothing is orphaned. See `docs/SECURITY.md`.
 
 ## Supported environments
 
@@ -105,6 +120,9 @@ Node.js 24+ and git on Linux (verified). macOS/Windows not yet verified.
   missed. A selected run does not prove the full suite passes.
 - `node --test` projects always run the full suite (documented fallback).
 - One runner per run; monorepo package filtering is Turborepo's job.
+- Jest does not index extensionless files, so a changed extensionless file
+  selects no related tests there (reported explicitly, never a silent pass);
+  Vitest does select it.
 
 ## Development
 

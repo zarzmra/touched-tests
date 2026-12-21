@@ -186,7 +186,9 @@ describe("plan and run", () => {
     expect(Date.now() - started).toBeLessThan(15000);
   });
   it("missing runner binary maps to exit 5", async () => {
-    const dir = await repo(vitestProject);
+    // Local bin must exist for buildPlan (PATH runners are refused, exit 4);
+    // the spawn failure itself is then exercised via a bogus command below.
+    const dir = await repo(vitestProject, true);
     await writeFile(path.join(dir, "src/math.js"), "export const add = (a, b) => a + b + 0;\n");
     const plan = buildPlan({ cwd: dir });
     plan.command = ["/definitely/not/a/runner-xyz", "related"];

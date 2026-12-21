@@ -151,3 +151,9 @@ See `CONTRIBUTING.md`.
 ## License
 
 MIT, Copyright (c) 2026 zarzmra.
+
+## Other zarzmra developer tools
+
+- [mcp-wiring](https://github.com/zarzmra/mcp-wiring) — diagnose, validate and troubleshoot Model Context Protocol server configurations.
+- [permission-surface](https://github.com/zarzmra/permission-surface) — audit local AI-agent permissions, configuration risks and exposed secrets.
+- [touched-tests](https://github.com/zarzmra/touched-tests) — run the tests affected by your Git changes.

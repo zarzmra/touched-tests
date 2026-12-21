@@ -6,6 +6,9 @@ All notable changes to this project will be documented in this file.
 
 ### Added
 
+- Independent audit close-out: `cli.ts` is now included in coverage with
+  enforced thresholds (branches ≥ 80%); CI matrix covers
+  Linux/macOS/Windows with least-privilege permissions.
 - Initial MVP implementation.
 
 ### Changed

@@ -171,26 +171,35 @@ export function createProgram(): Command {
  * filename suffix would make the installed CLI a silent no-op exiting 0.
  * Compare real paths instead, which resolves the symlink to this file.
  */
-function isMainModule(): boolean {
-  const entry = process.argv[1];
-  if (!entry) return false;
+export function isEntryPoint(argv1: string | undefined = process.argv[1]): boolean {
+  if (!argv1) return false;
   try {
-    return realpathSync(entry) === realpathSync(fileURLToPath(import.meta.url));
+    return realpathSync(argv1) === realpathSync(fileURLToPath(import.meta.url));
   } catch {
     return false;
   }
 }
 
-if (isMainModule()) {
+/** Run the CLI and return its exit code (0 ok, 1 tests failed, 2 usage). */
+export async function main(argv: string[] = process.argv): Promise<number> {
+  const previousExitCode = process.exitCode;
+  process.exitCode = undefined;
   try {
-    await createProgram().parseAsync(process.argv);
-  } catch (err) {
-    if (err instanceof CommanderError) {
-      // Help/version exit 0; every usage error (unknown command/option,
-      // missing argument, no command) is exit 2, never 1 ("tests failed").
-      process.exitCode = err.exitCode === 0 ? 0 : 2;
-    } else {
-      fail(err);
+    if (argv.length <= 2) {
+      console.error(createProgram().helpInformation());
+      return 2;
     }
+    await createProgram().parseAsync(argv);
+    return typeof process.exitCode === "number" ? process.exitCode : 0;
+  } catch (err) {
+    if (err instanceof CommanderError) return err.exitCode === 0 ? 0 : 2;
+    fail(err);
+    return typeof process.exitCode === "number" ? process.exitCode : 5;
+  } finally {
+    process.exitCode = previousExitCode;
   }
+}
+
+if (isEntryPoint()) {
+  process.exitCode = await main();
 }

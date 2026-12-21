@@ -81,19 +81,25 @@ beforeAll(() => {
 }, 60_000);
 
 describe("installed bin (symlink entrypoint)", () => {
-  it("bin invoked through a symlink named touched-tests actually runs", async () => {
-    await chmod(cliJs, 0o755); // npm/pnpm make the installed bin executable
-    const dir = await mkdtemp(path.join(tmpdir(), "touched-tests-bin-"));
-    const link = path.join(dir, "touched-tests");
-    await symlink(cliJs, link);
-    const version = spawnSync(link, ["--version"], { encoding: "utf8" });
-    expect(version.status).toBe(0);
-    expect(version.stdout.trim()).toBe("0.1.0");
-    const help = spawnSync(link, ["--help"], { encoding: "utf8" });
-    expect(help.status).toBe(0);
-    expect(help.stdout).toContain("plan");
-    expect(help.stdout).toContain("run");
-  }, 30_000);
+  // Windows: npm bins are .cmd shims and file symlinks need privilege;
+  // entry-point logic is covered platform-independently via main().
+  it.skipIf(process.platform === "win32")(
+    "bin invoked through a symlink named touched-tests actually runs",
+    async () => {
+      await chmod(cliJs, 0o755); // npm/pnpm make the installed bin executable
+      const dir = await mkdtemp(path.join(tmpdir(), "touched-tests-bin-"));
+      const link = path.join(dir, "touched-tests");
+      await symlink(cliJs, link);
+      const version = spawnSync(link, ["--version"], { encoding: "utf8" });
+      expect(version.status).toBe(0);
+      expect(version.stdout.trim()).toBe("0.1.0");
+      const help = spawnSync(link, ["--help"], { encoding: "utf8" });
+      expect(help.status).toBe(0);
+      expect(help.stdout).toContain("plan");
+      expect(help.stdout).toContain("run");
+    },
+    30_000,
+  );
 });
 
 describe("Commander usage errors exit 2, help/version exit 0", () => {
@@ -378,7 +384,9 @@ describe("signal forwarding", () => {
     }
   }
 
-  it.each([
+  // Windows has no POSIX signals or process groups; runner kill there
+  // degrades to child.kill() (documented in README).
+  it.skipIf(process.platform === "win32").each([
     ["SIGINT", 130],
     ["SIGTERM", 143],
   ] as const)(
@@ -411,28 +419,33 @@ describe("signal forwarding", () => {
 });
 
 describe("runner binary resolution (never PATH)", () => {
-  it("missing node_modules/.bin is exit 4 and a PATH fake is never executed", async () => {
-    const dir = await repo(vitestProject); // no node_modules at all
-    await writeFile(path.join(dir, "src/math.js"), "export const add = (a, b) => a + b + 0;\n");
-    const fakeDir = await mkdtemp(path.join(tmpdir(), "touched-tests-path-"));
-    const marker = path.join(fakeDir, "path-fake-ran");
-    await writeFile(path.join(fakeDir, "vitest"), `#!/bin/sh\ntouch ${marker}\nexit 0\n`, {
-      mode: 0o755,
-    });
-    const env = { ...process.env, PATH: `${fakeDir}:${process.env["PATH"] ?? ""}` };
-    expect(() => buildPlan({ cwd: dir })).toThrowError(TouchedTestsError);
-    try {
-      buildPlan({ cwd: dir });
-      expect.unreachable();
-    } catch (err) {
-      expect((err as TouchedTestsError).exitCode).toBe(4);
-      expect((err as Error).message).toContain("node_modules/.bin/vitest");
-    }
-    const r = runCli(["run"], dir, env);
-    expect(r.status).toBe(4);
-    expect(r.stderr).toContain("Refusing to run");
-    expect(existsSync(marker)).toBe(false);
-  }, 60_000);
+  // Fixture uses a POSIX sh fake on PATH.
+  it.skipIf(process.platform === "win32")(
+    "missing node_modules/.bin is exit 4 and a PATH fake is never executed",
+    async () => {
+      const dir = await repo(vitestProject); // no node_modules at all
+      await writeFile(path.join(dir, "src/math.js"), "export const add = (a, b) => a + b + 0;\n");
+      const fakeDir = await mkdtemp(path.join(tmpdir(), "touched-tests-path-"));
+      const marker = path.join(fakeDir, "path-fake-ran");
+      await writeFile(path.join(fakeDir, "vitest"), `#!/bin/sh\ntouch ${marker}\nexit 0\n`, {
+        mode: 0o755,
+      });
+      const env = { ...process.env, PATH: `${fakeDir}:${process.env["PATH"] ?? ""}` };
+      expect(() => buildPlan({ cwd: dir })).toThrowError(TouchedTestsError);
+      try {
+        buildPlan({ cwd: dir });
+        expect.unreachable();
+      } catch (err) {
+        expect((err as TouchedTestsError).exitCode).toBe(4);
+        expect((err as Error).message).toContain("node_modules/.bin/vitest");
+      }
+      const r = runCli(["run"], dir, env);
+      expect(r.status).toBe(4);
+      expect(r.stderr).toContain("Refusing to run");
+      expect(existsSync(marker)).toBe(false);
+    },
+    60_000,
+  );
 
   it("local bin wins over a contaminated PATH", async () => {
     const dir = await repo(vitestProject);

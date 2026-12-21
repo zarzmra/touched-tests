@@ -112,7 +112,10 @@ runner's process group so nothing is orphaned. See `docs/SECURITY.md`.
 
 ## Supported environments
 
-Node.js 24+ and git on Linux (verified). macOS/Windows not yet verified.
+Node.js 24+ and git. CI runs the full suite on Linux, macOS, and Windows;
+until that CI has run green, only Linux is verified on a real machine. On
+Windows there are no POSIX signals/process groups: SIGINT/SIGTERM forwarding
+degrades to terminating the runner child process.
 
 ## Limitations
 

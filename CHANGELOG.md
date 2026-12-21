@@ -4,6 +4,12 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+### Fixed
+
+- Windows CI: runner resolution no longer spawns `.bin` shell/`.cmd` shims
+  (JS entry point via Node, no shell); `displayCommand` no longer
+  relativizes bare arguments such as `related`/`--run` against the cwd.
+
 ### Added
 
 - Independent audit close-out: `cli.ts` is now included in coverage with

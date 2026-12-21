@@ -287,14 +287,53 @@ export function resolveRunner(root: string, requested?: string): RunnerId {
 }
 
 /**
- * Resolve the runner executable from the project's own `node_modules/.bin`
- * only. A `vitest`/`jest` found on an arbitrary PATH is never executed: in CI
+ * Resolve the runner executable from the project's own `node_modules` only.
+ * A `vitest`/`jest` found on an arbitrary PATH is never executed: in CI
  * that PATH is attacker- or accident-controlled, and silently running some
  * other binary would report success for tests that never ran.
+ *
+ * Windows approach (no `shell: true`, ever): `node_modules/.bin/vitest`
+ * there is a POSIX shell script and `vitest.cmd` is a batch shim; Node
+ * refuses to spawn `.cmd`/`.bat` without a shell (CVE-2024-27980), and a
+ * shell would re-open argument-injection through changed filenames.
+ * Instead we resolve the runner package's own JS entry point from its
+ * `package.json` `bin` field (`vitest` -> `vitest.mjs`, `jest` ->
+ * `bin/jest.js`) and execute it with the current Node binary. Arguments
+ * stay an argv array on every platform, so dash-leading filenames remain
+ * protected by `safeFileArg`. The `.bin` shim is only a POSIX fallback for
+ * installs whose package metadata cannot be read; on Windows a shim-only
+ * install is a clear exit-4 error, never a shell invocation.
  */
 function runnerBin(root: string, runner: RunnerId): string {
   if (runner === "node") return process.execPath;
+  const pkgDir = path.join(root, "node_modules", runner);
+  try {
+    const pkg = JSON.parse(readFileSync(path.join(pkgDir, "package.json"), "utf8")) as {
+      bin?: string | Record<string, string>;
+    };
+    const rel = typeof pkg.bin === "string" ? pkg.bin : pkg.bin?.[runner];
+    if (rel) {
+      const entry = path.resolve(pkgDir, rel);
+      // The entry must stay inside the runner package and be a JS file we
+      // can hand to Node; anything else falls through to the shim check.
+      if (
+        entry.startsWith(pkgDir + path.sep) &&
+        /\.(?:mjs|cjs|js)$/.test(entry) &&
+        existsSync(entry)
+      ) {
+        return entry;
+      }
+    }
+  } catch {
+    // No readable package metadata: fall through to the .bin shim.
+  }
   const local = path.join(root, "node_modules", ".bin", runner);
+  if (process.platform === "win32") {
+    throw new TouchedTestsError(
+      `${runner} JS entry point not found under node_modules/${runner}. Install the project's dependencies first (for example: pnpm install). Refusing to run a "${runner}" found on PATH or through a .cmd shim.`,
+      4,
+    );
+  }
   if (!existsSync(local)) {
     throw new TouchedTestsError(
       `${runner} binary not found at node_modules/.bin/${runner}. Install the project's dependencies first (for example: pnpm install). Refusing to run a "${runner}" found on PATH.`,
@@ -407,9 +446,21 @@ export function buildPlan(options: PlanOptions = {}): Plan {
 export function displayCommand(command: string[] | null, root: string): string {
   if (!command) return "(none)";
   return command
-    .map((part) => {
-      const rel = path.relative(root, part);
-      const shown = rel && !rel.startsWith("..") ? rel : part === process.execPath ? "node" : part;
+    .map((part, index) => {
+      let shown = part;
+      if (index === 0 && part === process.execPath) {
+        shown = "node";
+      } else if (index === 0 && /\.(?:mjs|cjs|js)$/.test(part)) {
+        // Runner JS entry point (…/node_modules/vitest/vitest.mjs): show
+        // the tool name, not the internal entry path.
+        shown = path.basename(part).replace(/\.(?:mjs|cjs|js)$/, "");
+      } else if (path.isAbsolute(part)) {
+        // Only absolute paths are relativized. Relativizing a bare
+        // argument ("related", "--run") would resolve it against the
+        // process cwd and corrupt the displayed command on Windows.
+        const rel = path.relative(root, part);
+        if (rel && !rel.startsWith("..")) shown = rel;
+      }
       return /\s/.test(shown) ? JSON.stringify(shown) : shown;
     })
     .join(" ");
@@ -483,9 +534,14 @@ export async function executePlan(plan: Plan, options: ExecuteOptions = {}): Pro
     };
   }
   const [bin, ...args] = plan.command as [string, ...string[]];
+  // A JS entry point (the Windows-safe runner resolution, also used on
+  // POSIX) runs through the current Node binary; argv stays an array.
+  const isJsEntry = /\.(?:mjs|cjs|js)$/.test(bin) && bin !== process.execPath;
+  const spawnBin = isJsEntry ? process.execPath : bin;
+  const spawnArgs = isJsEntry ? [bin, ...args] : args;
   const started = Date.now();
   return await new Promise<RunResult>((resolve) => {
-    const child = spawn(bin, args, {
+    const child = spawn(spawnBin, spawnArgs, {
       cwd: plan.repository,
       shell: false,
       // Own process group, so timeout/signal handling can reach the runner

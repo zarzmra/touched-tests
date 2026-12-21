@@ -174,10 +174,15 @@ describe("plan and run", () => {
   });
   it("timeout kills the runner and maps to exit 5", async () => {
     const dir = await repo(vitestProject);
-    await mkdir(path.join(dir, "node_modules/.bin"), { recursive: true });
-    await writeFile(path.join(dir, "node_modules/.bin/vitest"), "#!/bin/sh\nsleep 30\n", {
-      mode: 0o755,
-    });
+    // Fake runner as a JS-entry package: a .bin sh script cannot spawn on
+    // Windows, and the timeout path must be exercised there too.
+    const pkgDir = path.join(dir, "node_modules", "vitest");
+    await mkdir(pkgDir, { recursive: true });
+    await writeFile(
+      path.join(pkgDir, "package.json"),
+      JSON.stringify({ name: "vitest", version: "0.0.0-fake", bin: { vitest: "./fake.cjs" } }),
+    );
+    await writeFile(path.join(pkgDir, "fake.cjs"), "setTimeout(() => {}, 30000);\n");
     await writeFile(path.join(dir, "src/math.js"), "export const add = (a, b) => a + b + 0;\n");
     const started = Date.now();
     const result = await executePlan(buildPlan({ cwd: dir }), { timeoutMs: 500, capture: true });

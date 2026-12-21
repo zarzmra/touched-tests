@@ -115,7 +115,11 @@ runner's process group so nothing is orphaned. See `docs/SECURITY.md`.
 Node.js 24+ and git. CI runs the full suite on Linux, macOS, and Windows;
 until that CI has run green, only Linux is verified on a real machine. On
 Windows there are no POSIX signals/process groups: SIGINT/SIGTERM forwarding
-degrades to terminating the runner child process.
+degrades to terminating the runner child process. The runner is never
+started through a shell or a `.cmd` shim: its JS entry point is resolved
+from `node_modules/<runner>/package.json` (`bin`) and executed with the
+current Node binary, so changed filenames stay plain argv entries on every
+platform.
 
 ## Limitations
 

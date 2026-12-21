@@ -8,6 +8,7 @@ import {
   MAX_TIMEOUT_MS,
   TouchedTestsError,
   buildPlan,
+  displayCommand,
   executePlan,
   formatPlan,
   getStatus,
@@ -75,10 +76,29 @@ const vitestProject = {
 };
 
 beforeAll(() => {
-  const tsc = path.join(projectRoot, "node_modules", ".bin", "tsc");
-  const r = spawnSync(tsc, ["-p", "tsconfig.json"], { cwd: projectRoot, encoding: "utf8" });
-  if (r.status !== 0) throw new Error(`tsc build failed: ${r.stdout}${r.stderr}`);
+  // Run tsc through Node: node_modules/.bin/tsc is a shell script on POSIX
+  // and a .cmd shim on Windows, neither spawnable without a shell there.
+  const tsc = path.join(projectRoot, "node_modules", "typescript", "bin", "tsc");
+  const r = spawnSync(process.execPath, [tsc, "-p", "tsconfig.json"], {
+    cwd: projectRoot,
+    encoding: "utf8",
+  });
+  if (r.status !== 0)
+    throw new Error(
+      `tsc build failed: ${r.error?.message ?? ""}${r.stdout ?? ""}${r.stderr ?? ""}`,
+    );
 }, 60_000);
+
+/** Install a fake vitest as a real JS-entry package (the Windows-safe form). */
+async function fakeVitest(dir: string, body: string): Promise<void> {
+  const pkgDir = path.join(dir, "node_modules", "vitest");
+  await mkdir(pkgDir, { recursive: true });
+  await writeFile(
+    path.join(pkgDir, "package.json"),
+    JSON.stringify({ name: "vitest", version: "0.0.0-fake", bin: { vitest: "./fake.cjs" } }),
+  );
+  await writeFile(path.join(pkgDir, "fake.cjs"), body);
+}
 
 describe("installed bin (symlink entrypoint)", () => {
   // Windows: npm bins are .cmd shims and file symlinks need privilege;
@@ -419,50 +439,65 @@ describe("signal forwarding", () => {
 });
 
 describe("runner binary resolution (never PATH)", () => {
-  // Fixture uses a POSIX sh fake on PATH.
-  it.skipIf(process.platform === "win32")(
-    "missing node_modules/.bin is exit 4 and a PATH fake is never executed",
-    async () => {
-      const dir = await repo(vitestProject); // no node_modules at all
-      await writeFile(path.join(dir, "src/math.js"), "export const add = (a, b) => a + b + 0;\n");
-      const fakeDir = await mkdtemp(path.join(tmpdir(), "touched-tests-path-"));
-      const marker = path.join(fakeDir, "path-fake-ran");
+  it("missing local runner is exit 4 and a PATH fake is never executed", async () => {
+    const dir = await repo(vitestProject); // no node_modules at all
+    await writeFile(path.join(dir, "src/math.js"), "export const add = (a, b) => a + b + 0;\n");
+    const fakeDir = await mkdtemp(path.join(tmpdir(), "touched-tests-path-"));
+    const marker = path.join(fakeDir, "path-fake-ran");
+    if (process.platform === "win32") {
+      await writeFile(
+        path.join(fakeDir, "vitest.cmd"),
+        `@echo off\r\ntype nul > "${marker}"\r\nexit /b 0\r\n`,
+      );
+    } else {
       await writeFile(path.join(fakeDir, "vitest"), `#!/bin/sh\ntouch ${marker}\nexit 0\n`, {
         mode: 0o755,
       });
-      const env = { ...process.env, PATH: `${fakeDir}:${process.env["PATH"] ?? ""}` };
-      expect(() => buildPlan({ cwd: dir })).toThrowError(TouchedTestsError);
-      try {
-        buildPlan({ cwd: dir });
-        expect.unreachable();
-      } catch (err) {
-        expect((err as TouchedTestsError).exitCode).toBe(4);
-        expect((err as Error).message).toContain("node_modules/.bin/vitest");
-      }
-      const r = runCli(["run"], dir, env);
-      expect(r.status).toBe(4);
-      expect(r.stderr).toContain("Refusing to run");
-      expect(existsSync(marker)).toBe(false);
-    },
-    60_000,
-  );
+    }
+    const env = {
+      ...process.env,
+      PATH: `${fakeDir}${path.delimiter}${process.env["PATH"] ?? ""}`,
+    };
+    expect(() => buildPlan({ cwd: dir })).toThrowError(TouchedTestsError);
+    try {
+      buildPlan({ cwd: dir });
+      expect.unreachable();
+    } catch (err) {
+      expect((err as TouchedTestsError).exitCode).toBe(4);
+      expect((err as Error).message).toContain(
+        process.platform === "win32" ? "node_modules/vitest" : "node_modules/.bin/vitest",
+      );
+    }
+    const r = runCli(["run"], dir, env);
+    expect(r.status).toBe(4);
+    expect(r.stderr).toContain("Refusing to run");
+    expect(existsSync(marker)).toBe(false);
+  }, 60_000);
 
   it("local bin wins over a contaminated PATH", async () => {
     const dir = await repo(vitestProject);
-    await mkdir(path.join(dir, "node_modules", ".bin"), { recursive: true });
     const localMarker = path.join(dir, "local-ran");
-    await writeFile(
-      path.join(dir, "node_modules", ".bin", "vitest"),
-      `#!/bin/sh\ntouch ${localMarker}\nexit 0\n`,
-      { mode: 0o755 },
+    await fakeVitest(
+      dir,
+      `require("node:fs").writeFileSync(${JSON.stringify(localMarker)}, "");\n`,
     );
     const fakeDir = await mkdtemp(path.join(tmpdir(), "touched-tests-path-"));
     const pathMarker = path.join(fakeDir, "path-fake-ran");
-    await writeFile(path.join(fakeDir, "vitest"), `#!/bin/sh\ntouch ${pathMarker}\nexit 99\n`, {
-      mode: 0o755,
-    });
+    if (process.platform === "win32") {
+      await writeFile(
+        path.join(fakeDir, "vitest.cmd"),
+        `@echo off\r\ntype nul > "${pathMarker}"\r\nexit /b 99\r\n`,
+      );
+    } else {
+      await writeFile(path.join(fakeDir, "vitest"), `#!/bin/sh\ntouch ${pathMarker}\nexit 99\n`, {
+        mode: 0o755,
+      });
+    }
     await writeFile(path.join(dir, "src/math.js"), "export const add = (a, b) => a + b + 0;\n");
-    const env = { ...process.env, PATH: `${fakeDir}:${process.env["PATH"] ?? ""}` };
+    const env = {
+      ...process.env,
+      PATH: `${fakeDir}${path.delimiter}${process.env["PATH"] ?? ""}`,
+    };
     const r = runCli(["run"], dir, env);
     expect(r.status).toBe(0);
     expect(existsSync(localMarker)).toBe(true);
@@ -518,5 +553,31 @@ describe("--timeout validation", () => {
     await expect(executePlan(plan, { timeoutMs: 0, capture: true })).rejects.toThrowError(
       TouchedTestsError,
     );
+  }, 60_000);
+});
+
+describe("Windows runner resolution and command display", () => {
+  it("displayCommand never relativizes bare arguments (flags/subcommands)", () => {
+    const root = process.platform === "win32" ? "D:\\a\\repo" : "/repo";
+    const entry =
+      process.platform === "win32"
+        ? "D:\\a\\repo\\node_modules\\vitest\\vitest.mjs"
+        : "/repo/node_modules/vitest/vitest.mjs";
+    expect(displayCommand([entry, "related", "--run", "./--version"], root)).toBe(
+      "vitest related --run ./--version",
+    );
+    expect(displayCommand([process.execPath, "--test"], root)).toBe("node --test");
+    expect(displayCommand(null, root)).toBe("(none)");
+  });
+
+  it("plan resolves the runner JS entry inside node_modules, argv intact", async () => {
+    const dir = await repo(vitestProject, true);
+    await writeFile(path.join(dir, "src/math.js"), "export const add = (a, b) => a + b + 0;\n");
+    const plan = buildPlan({ cwd: dir });
+    expect(plan.command?.[0]).toMatch(/node_modules[/\\]vitest[/\\]vitest\.mjs$/);
+    expect(plan.command?.slice(1)).toEqual(["related", "--run", "src/math.js"]);
+    expect(formatPlan(plan)).toContain("vitest related --run src/math.js");
+    const result = await executePlan(plan, { capture: true });
+    expect(result.exitCode).toBe(0);
   }, 60_000);
 });

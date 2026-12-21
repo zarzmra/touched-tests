@@ -35,15 +35,22 @@ full-suite fallback for `node --test`, which has no related-test selection.
 
 ## Installation
 
-Requires Node.js 24+, pnpm, and git.
+Requires Node.js 24+ and git.
+
+The npm package is not published yet. After its first public release, install the CLI globally:
 
 ```sh
-pnpm install
+npm install --global @zarzmra/touched-tests
+touched-tests --help
+```
+
+To run from a source checkout instead:
+
+```sh
+pnpm install --frozen-lockfile
 pnpm build
 node dist/cli.js --help
 ```
-
-Not yet published to npm.
 
 ## Quick start
 
@@ -112,14 +119,14 @@ runner's process group so nothing is orphaned. See `docs/SECURITY.md`.
 
 ## Supported environments
 
-Node.js 24+ and git. CI runs the full suite on Linux, macOS, and Windows;
-until that CI has run green, only Linux is verified on a real machine. On
-Windows there are no POSIX signals/process groups: SIGINT/SIGTERM forwarding
-degrades to terminating the runner child process. The runner is never
-started through a shell or a `.cmd` shim: its JS entry point is resolved
-from `node_modules/<runner>/package.json` (`bin`) and executed with the
-current Node binary, so changed filenames stay plain argv entries on every
-platform.
+Node.js 24+ and git. The current GitHub Actions matrix has passed on Ubuntu,
+macOS, and Windows with Node.js 24; each job runs the frozen-lockfile install,
+full check, and coverage suite. On Windows there are no POSIX signals or
+process groups, so SIGINT/SIGTERM handling terminates the runner child process
+rather than a process group. The runner is not started through a shell or a
+`.cmd` shim: its JavaScript entry point is resolved from
+`node_modules/<runner>/package.json` (`bin`) and executed with the current Node
+binary, keeping changed filenames as separate argv entries on every platform.
 
 ## Limitations
 

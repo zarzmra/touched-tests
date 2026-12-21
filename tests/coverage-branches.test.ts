@@ -1,4 +1,5 @@
 import { spawnSync } from "node:child_process";
+import { realpathSync } from "node:fs";
 import { chmod, mkdir, mkdtemp, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -758,7 +759,7 @@ describe("runner binary resolution fallbacks", () => {
     await writeFile(path.join(pkgDir, "fake.cjs"), 'console.log("string bin ran");\n');
     await touchMath(dir);
     const plan = buildPlan({ cwd: dir });
-    expect(plan.command?.[0]).toBe(path.join(pkgDir, "fake.cjs"));
+    expect(realpathSync(plan.command?.[0] ?? "")).toBe(realpathSync(path.join(pkgDir, "fake.cjs")));
     const result = await executePlan(plan, { capture: true });
     expect(result.exitCode).toBe(0);
   });
@@ -796,7 +797,9 @@ describe("runner binary resolution fallbacks", () => {
           expect((err as Error).message).toContain("JS entry point not found");
         }
       } else {
-        expect(buildPlan({ cwd: dir }).command?.[0], JSON.stringify(pkg)).toBe(shim);
+        expect(realpathSync(buildPlan({ cwd: dir }).command?.[0] ?? ""), JSON.stringify(pkg)).toBe(
+          realpathSync(shim),
+        );
       }
     }
     // Unreadable package metadata takes the same fallback path.
@@ -804,7 +807,7 @@ describe("runner binary resolution fallbacks", () => {
     if (process.platform === "win32") {
       expect(() => buildPlan({ cwd: dir })).toThrowError(TouchedTestsError);
     } else {
-      expect(buildPlan({ cwd: dir }).command?.[0]).toBe(shim);
+      expect(realpathSync(buildPlan({ cwd: dir }).command?.[0] ?? "")).toBe(realpathSync(shim));
     }
   });
 

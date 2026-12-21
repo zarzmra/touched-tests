@@ -1,9 +1,6 @@
-# TestMap (provisional name)
+# touched-tests
 
 Run the tests affected by your code changes.
-
-> Provisional internal name: the final product name is pending an owner decision
-> because the original working title is already a commercial product.
 
 ## Problem
 
@@ -67,7 +64,7 @@ not detected or ambiguous, `5` execution error or timeout.
 ## Output
 
 ```text
-TestMap (provisional name)
+touched-tests
 Repository
   Branch: feature/example
   Base: origin/main

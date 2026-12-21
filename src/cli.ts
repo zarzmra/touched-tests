@@ -3,7 +3,7 @@ import { Command } from "commander";
 import {
   TOOL_NAME,
   VERSION,
-  TestMapError,
+  TouchedTestsError,
   buildPlan,
   displayCommand,
   executePlan,
@@ -17,7 +17,7 @@ interface CommonOpts {
   format: string;
 }
 function fail(err: unknown): void {
-  if (err instanceof TestMapError) {
+  if (err instanceof TouchedTestsError) {
     console.error(err.message);
     process.exitCode = err.exitCode;
   } else {

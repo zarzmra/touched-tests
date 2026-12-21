@@ -10,6 +10,6 @@ Include the affected version, reproduction steps with fictional data, and impact
 
 ## Scope and limitations
 
-testmap is a local developer tool. It is not a certified security product and does
+touched-tests is a local developer tool. It is not a certified security product and does
 not guarantee detection of every problem. It never transmits your configuration
 or code to external services.

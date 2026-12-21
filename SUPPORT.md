@@ -2,7 +2,7 @@
 
 Open a GitHub issue with:
 
-- testmap version (`testmap --version`)
+- touched-tests version (`touched-tests --version`)
 - Node.js version and operating system
 - The exact command and a minimal reproduction
 - Expected vs. actual output

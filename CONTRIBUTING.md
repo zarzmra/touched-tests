@@ -1,4 +1,4 @@
-# Contributing to testmap
+# Contributing to touched-tests
 
 ## Requirements
 

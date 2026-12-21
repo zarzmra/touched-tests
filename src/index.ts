@@ -2,12 +2,12 @@ import { spawn, spawnSync } from "node:child_process";
 import { existsSync, readFileSync } from "node:fs";
 import path from "node:path";
 
-/** Provisional internal name. Final product name is pending owner decision. */
-export const TOOL_NAME = "testmap";
+/** Product name approved by the owner on 2026-12-21. */
+export const TOOL_NAME = "touched-tests";
 export const VERSION = "0.1.0";
 
 export type RunnerId = "vitest" | "jest" | "node";
-export class TestMapError extends Error {
+export class TouchedTestsError extends Error {
   readonly exitCode: number;
   constructor(message: string, exitCode: number) {
     super(message);
@@ -49,7 +49,7 @@ export interface RunResult {
 
 function git(cwd: string, args: string[]): { status: number; stdout: string; stderr: string } {
   const r = spawnSync("git", args, { cwd, encoding: "utf8", shell: false });
-  if (r.error) throw new TestMapError(`Could not run git: ${r.error.message}`, 3);
+  if (r.error) throw new TouchedTestsError(`Could not run git: ${r.error.message}`, 3);
   return { status: r.status ?? 1, stdout: r.stdout ?? "", stderr: r.stderr ?? "" };
 }
 
@@ -71,7 +71,7 @@ export function parseNameStatus(text: string): Change[] {
 export function getStatus(cwd: string, base?: string): RepoStatus {
   const top = git(cwd, ["rev-parse", "--show-toplevel"]);
   if (top.status !== 0)
-    throw new TestMapError(`Not a git repository: ${cwd}. Run inside a git working tree.`, 3);
+    throw new TouchedTestsError(`Not a git repository: ${cwd}. Run inside a git working tree.`, 3);
   const root = top.stdout.trim();
   const branchOut = git(root, ["branch", "--show-current"]);
   const branch = branchOut.stdout.trim() || "(detached HEAD)";
@@ -79,7 +79,7 @@ export function getStatus(cwd: string, base?: string): RepoStatus {
   if (base) {
     const verify = git(root, ["rev-parse", "--verify", "--quiet", `${base}^{commit}`]);
     if (verify.status !== 0) {
-      throw new TestMapError(
+      throw new TouchedTestsError(
         `Git reference not found: ${base}. Fetch it yourself or pass an existing --base (this tool never fetches).`,
         3,
       );
@@ -162,17 +162,17 @@ export function detectRunners(root: string): RunnerId[] {
 export function resolveRunner(root: string, requested?: string): RunnerId {
   if (requested) {
     if (requested === "vitest" || requested === "jest" || requested === "node") return requested;
-    throw new TestMapError(`Unknown runner "${requested}". Use vitest, jest, or node.`, 2);
+    throw new TouchedTestsError(`Unknown runner "${requested}". Use vitest, jest, or node.`, 2);
   }
   const detected = detectRunners(root);
   if (detected.length === 0) {
-    throw new TestMapError(
+    throw new TouchedTestsError(
       'No test runner detected. Add vitest or jest to package.json, or a "node --test" test script, or pass --runner.',
       4,
     );
   }
   if (detected.length > 1) {
-    throw new TestMapError(
+    throw new TouchedTestsError(
       `Multiple test runners detected (${detected.join(", ")}). Pass --runner <name> to choose; refusing to guess.`,
       4,
     );
@@ -261,7 +261,7 @@ export function displayCommand(command: string[] | null, root: string): string {
 export function formatPlan(plan: Plan, color = false): string {
   const paint = (code: string, s: string): string => (color ? `\x1b[${code}m${s}\x1b[0m` : s);
   const lines = [
-    paint("1", "TestMap (provisional name)"),
+    paint("1", "touched-tests"),
     "Repository",
     `  Branch: ${plan.branch}`,
     ...(plan.base ? [`  Base: ${plan.base}`] : []),

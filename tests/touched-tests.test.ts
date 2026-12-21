@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
 import {
-  TestMapError,
+  TouchedTestsError,
   buildPlan,
   detectRunners,
   executePlan,
@@ -21,7 +21,7 @@ function git(cwd: string, args: string[]): string {
   return r.stdout;
 }
 async function repo(files: Record<string, string>, linkNodeModules = false): Promise<string> {
-  const dir = await mkdtemp(path.join(tmpdir(), "testmap-"));
+  const dir = await mkdtemp(path.join(tmpdir(), "touched-tests-"));
   for (const [rel, content] of Object.entries(files)) {
     const abs = path.join(dir, rel);
     await mkdir(path.dirname(abs), { recursive: true });
@@ -81,13 +81,13 @@ describe("git status", () => {
       getStatus(dir, "origin/does-not-exist");
       expect.unreachable();
     } catch (err) {
-      expect(err).toBeInstanceOf(TestMapError);
-      expect((err as TestMapError).exitCode).toBe(3);
+      expect(err).toBeInstanceOf(TouchedTestsError);
+      expect((err as TouchedTestsError).exitCode).toBe(3);
     }
   });
   it("non-repository error (exit 3)", async () => {
-    const dir = await mkdtemp(path.join(tmpdir(), "testmap-nogit-"));
-    expect(() => getStatus(dir)).toThrowError(TestMapError);
+    const dir = await mkdtemp(path.join(tmpdir(), "touched-tests-nogit-"));
+    expect(() => getStatus(dir)).toThrowError(TouchedTestsError);
   });
 });
 
@@ -126,7 +126,7 @@ describe("plan and run", () => {
     expect(result.exitCode).toBe(0);
     expect(git(dir, ["status", "--porcelain"])).toBe(before);
   });
-  it("failing related test maps to exit 1 and preserves runner code", async () => {
+  it("failing related test yields exit 1 and preserves runner code", async () => {
     const dir = await repo(vitestProject, true);
     await writeFile(path.join(dir, "src/math.js"), "export const add = (a, b) => a - b;\n");
     const result = await executePlan(buildPlan({ cwd: dir }), { capture: true });

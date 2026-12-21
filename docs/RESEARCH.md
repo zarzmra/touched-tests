@@ -1,6 +1,7 @@
-# Research — TestMap (provisional internal name)
+# Research — touched-tests
 
-Verified 2026-12-21. Final product name is pending owner decision; the
+Verified 2026-12-21. The product name `touched-tests` was approved by
+the owner on 2026-12-21 after checking GitHub, npm, and general search; the
 original working title is a commercial product name and an occupied npm name.
 
 ## Existing tools and native capabilities (the key finding)

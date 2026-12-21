@@ -759,7 +759,9 @@ describe("runner binary resolution fallbacks", () => {
     await writeFile(path.join(pkgDir, "fake.cjs"), 'console.log("string bin ran");\n');
     await touchMath(dir);
     const plan = buildPlan({ cwd: dir });
-    expect(realpathSync.native(plan.command?.[0] ?? "")).toBe(realpathSync.native(path.join(pkgDir, "fake.cjs")));
+    expect(realpathSync.native(plan.command?.[0] ?? "")).toBe(
+      realpathSync.native(path.join(pkgDir, "fake.cjs")),
+    );
     const result = await executePlan(plan, { capture: true });
     expect(result.exitCode).toBe(0);
   });
@@ -797,9 +799,10 @@ describe("runner binary resolution fallbacks", () => {
           expect((err as Error).message).toContain("JS entry point not found");
         }
       } else {
-        expect(realpathSync.native(buildPlan({ cwd: dir }).command?.[0] ?? ""), JSON.stringify(pkg)).toBe(
-          realpathSync.native(shim),
-        );
+        expect(
+          realpathSync.native(buildPlan({ cwd: dir }).command?.[0] ?? ""),
+          JSON.stringify(pkg),
+        ).toBe(realpathSync.native(shim));
       }
     }
     // Unreadable package metadata takes the same fallback path.
@@ -807,7 +810,9 @@ describe("runner binary resolution fallbacks", () => {
     if (process.platform === "win32") {
       expect(() => buildPlan({ cwd: dir })).toThrowError(TouchedTestsError);
     } else {
-      expect(realpathSync.native(buildPlan({ cwd: dir }).command?.[0] ?? "")).toBe(realpathSync.native(shim));
+      expect(realpathSync.native(buildPlan({ cwd: dir }).command?.[0] ?? "")).toBe(
+        realpathSync.native(shim),
+      );
     }
   });
 

@@ -130,7 +130,19 @@ runner's process group so nothing is orphaned. See `docs/SECURITY.md`.
 
 ## Supported environments
 
-Node.js 24+ and git. The release CI gate verifies Ubuntu and Windows: each job runs the frozen-lockfile install, full check, and coverage suite, then packs the package with `npm pack`, installs the tarball into a clean project outside the repository (with the repository's `dist/` moved away) and runs the installed CLI through `npx` and its bin shim (`--version`, `--help`, invalid command and option exit codes). macOS is not included in the current release gate and has not been validated for this release; compatibility should not be inferred. On Windows there are no POSIX signals or process groups, so SIGINT/SIGTERM handling ends the runner's process tree with `taskkill`. The runner is not started through a shell or a `.cmd` shim: its JavaScript entry point is resolved from `node_modules/<runner>/package.json` (`bin`) and executed with the current Node binary, keeping changed filenames as separate argv entries on every platform.
+Node.js 24+ and git. The release CI gate verifies Ubuntu and Windows. Each job
+runs the frozen-lockfile install, full check, and coverage suite, then packs
+the package with `npm pack`, installs the tarball into a clean project outside
+the repository (with the repository's `dist/` moved away), and runs the
+installed CLI through `npx` and its bin shim (`--version`, `--help`, invalid
+command and option exit codes). macOS is not included in the current release
+gate and has not been validated for this release; compatibility should not be
+inferred. On Windows there are no POSIX signals or process groups, so
+SIGINT/SIGTERM handling ends the runner's process tree with `taskkill`. The
+runner is not started through a shell or a `.cmd` shim: its JavaScript entry
+point is resolved from `node_modules/<runner>/package.json` (`bin`) and
+executed with the current Node binary, keeping changed filenames as separate
+argv entries on every platform.
 ## Limitations
 
 - Selection accuracy is the runner's module graph; dynamic dependencies can be

@@ -22,11 +22,12 @@ jobs:
           node-version: 24
           cache: pnpm
       - run: pnpm install --frozen-lockfile
-      # Update vulnerable transitive packages to patched releases before auditing.
+      # Force patched versions for vulnerable transitive dependencies.
       - name: Resolve vulnerable transitive dependencies
         run: |
-          pnpm audit --fix=update
-          git diff -- pnpm-lock.yaml
+          pnpm audit --fix
+          pnpm install --no-frozen-lockfile
+          git diff -- pnpm-lock.yaml pnpm-workspace.yaml
       # Check the complete resolved dependency graph against the registry advisories.
       - run: pnpm audit --audit-level=low
       - run: pnpm check

@@ -22,6 +22,8 @@ jobs:
           node-version: 24
           cache: pnpm
       - run: pnpm install --frozen-lockfile
+      # Check the complete resolved dependency graph against the registry advisories.
+      - run: pnpm audit --audit-level=low
       - run: pnpm check
       - run: pnpm coverage
       # Test the package that would be published, not the source tree: pack

@@ -58,7 +58,7 @@ export function createProgram(): Command {
         if (opts.format === "json") console.log(JSON.stringify(status, null, 2));
         else {
           console.log(
-            `Repository: ${status.root}\nBranch: ${status.branch}${status.base ? `\nBase: ${status.base}` : ""}${status.mergeBase ? `\nMerge base: ${status.mergeBase}` : ""}\nChanged files: ${status.changes.length}`,
+            `Repository: ${status.root}\nBranch: ${printable(status.branch)}${status.base ? `\nBase: ${printable(status.base)}` : ""}${status.mergeBase ? `\nMerge base: ${status.mergeBase}` : ""}\nChanged files: ${status.changes.length}`,
           );
           for (const c of status.changes)
             console.log(
@@ -81,8 +81,8 @@ export function createProgram(): Command {
       if (!validFormat(opts.format)) return;
       try {
         const plan = buildPlan({
-          ...(opts.base ? { base: opts.base } : {}),
-          ...(opts.runner ? { runner: opts.runner } : {}),
+          ...(opts.base !== undefined ? { base: opts.base } : {}),
+          ...(opts.runner !== undefined ? { runner: opts.runner } : {}),
           all: opts.all ?? false,
         });
         if (opts.format === "json") console.log(JSON.stringify(plan, null, 2));
@@ -128,8 +128,8 @@ export function createProgram(): Command {
         }
         try {
           const plan = buildPlan({
-            ...(opts.base ? { base: opts.base } : {}),
-            ...(opts.runner ? { runner: opts.runner } : {}),
+            ...(opts.base !== undefined ? { base: opts.base } : {}),
+            ...(opts.runner !== undefined ? { runner: opts.runner } : {}),
             all: opts.all ?? false,
           });
           if (opts.dryRun) {
@@ -233,5 +233,15 @@ export async function main(argv: string[] = process.argv): Promise<number> {
 }
 
 if (isEntryPoint()) {
+  // A reader that leaves early ("| head") is not an error; a report that
+  // could not be written (full disk) is.
+  let outputFailed = false;
+  for (const stream of [process.stdout, process.stderr])
+    stream.on("error", (err: NodeJS.ErrnoException) => {
+      outputFailed ||= err.code !== "EPIPE";
+    });
+  process.on("exit", () => {
+    if (outputFailed && !process.exitCode) process.exitCode = 5;
+  });
   process.exitCode = await main();
 }

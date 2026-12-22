@@ -23,6 +23,22 @@ All notable changes to this project will be documented in this file.
 - `.cjs`, `.cts` and `.mts` configuration files are detected, so a second
   runner configured that way is reported as ambiguous.
 
+- Changes inside a submodule are seen even when `diff.ignoreSubmodules` or
+  `submodule.<name>.ignore` hides them.
+- An empty suite with `passWithNoTests` exits 4 instead of 0, and
+  `--fail-if-none` works with it. A project without tests whose
+  `package.json` changes therefore exits 4.
+- An empty `--base` or `--runner` (an unset CI variable) is a usage error. It
+  silently compared against `HEAD`.
+- A second Ctrl-C while the remaining processes are being ended kills them.
+  SIGQUIT is forwarded (exit 131), and closing the output (`| head`) ends the
+  runner (exit 141).
+- The run no longer hangs, with or without a timeout, when a detached process
+  keeps the output open.
+- Changes in `__mocks__` and in conventionally named setup files run the full
+  suite.
+- A report that cannot be written (full disk) exits 5.
+
 ### Security
 
 - Printed commands quote file names that a shell would execute, and control

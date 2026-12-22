@@ -98,7 +98,10 @@ export interface RunResult {
    * verified" from both "tests passed" and "tests failed".
    */
   noTestsFound: boolean;
-  /** Signal (SIGINT/SIGTERM/SIGHUP) received by this process and forwarded to the runner, if any. */
+  /**
+   * Signal received by this process and forwarded to the runner, if any.
+   * SIGPIPE means that whoever read this process's output closed it.
+   */
   signal: string | null;
 }
 
@@ -176,7 +179,19 @@ export function parseNameStatusZ(text: string): Change[] {
   return changes;
 }
 
+/**
+ * Changed files, verbatim (-z). Submodules are always compared: the user's
+ * "ignore" settings for them would hide changes that can break tests.
+ */
+function changedFiles(root: string, ...args: string[]): Change[] {
+  const options = ["--name-status", "-M", "-z", "--ignore-submodules=none"];
+  return parseNameStatusZ(gitOutput(root, ["diff", ...options, ...args]));
+}
+
 export function getStatus(cwd: string, base?: string): RepoStatus {
+  // An unset CI variable must not silently compare against HEAD.
+  if (base !== undefined && !base.trim())
+    throw new TouchedTestsError("--base is empty. Pass a git reference or omit it.", 2);
   const top = git(cwd, ["rev-parse", "--show-toplevel"]);
   if (top.status !== 0)
     throw new TouchedTestsError(`Not a git repository: ${cwd}. Run inside a git working tree.`, 3);
@@ -204,16 +219,13 @@ export function getStatus(cwd: string, base?: string): RepoStatus {
       );
     }
     mergeBase = mb.stdout.trim();
-    changes = parseNameStatusZ(gitOutput(root, ["diff", "--name-status", "-M", "-z", mergeBase]));
+    changes = changedFiles(root, mergeBase);
   } else {
     const head = git(root, ["rev-parse", "--verify", "--quiet", "HEAD"]);
     changes =
       head.status === 0
-        ? parseNameStatusZ(gitOutput(root, ["diff", "--name-status", "-M", "-z", "HEAD"]))
-        : [
-            ...parseNameStatusZ(gitOutput(root, ["diff", "--name-status", "-M", "-z", "--cached"])),
-            ...parseNameStatusZ(gitOutput(root, ["diff", "--name-status", "-M", "-z"])),
-          ];
+        ? changedFiles(root, "HEAD")
+        : [...changedFiles(root, "--cached"), ...changedFiles(root)];
   }
   const known = new Set(changes.map((c) => c.path));
   const untracked = gitOutput(root, ["ls-files", "--others", "--exclude-standard", "-z"])
@@ -286,7 +298,7 @@ export function detectRunners(root: string): RunnerId[] {
 }
 
 export function resolveRunner(root: string, requested?: string): RunnerId {
-  if (requested) {
+  if (requested !== undefined) {
     if (requested === "vitest" || requested === "jest" || requested === "node") return requested;
     throw new TouchedTestsError(`Unknown runner "${requested}". Use vitest, jest, or node.`, 2);
   }
@@ -405,8 +417,10 @@ export function safeFileArg(filePath: string): string {
  * tests" (exit 0) for a change that breaks the whole suite.
  */
 const PROJECT_CONFIG =
-  /^(?:package(?:-lock)?\.json|npm-shrinkwrap\.json|pnpm-(?:lock|workspace)\.yaml|yarn\.lock|bun\.lockb?|[jt]sconfig(?:\..+)?\.json|(?:vitest|vite|jest|babel)\.(?:config|workspace)\.\w+|\.babelrc(?:\.\w+)?|\.swcrc)$/;
+  /^(?:package(?:-lock)?\.json|npm-shrinkwrap\.json|pnpm-(?:lock|workspace)\.yaml|yarn\.lock|bun\.lockb?|[jt]sconfig(?:\..+)?\.json|(?:vitest|vite|jest|babel)\.(?:config|workspace)\.\w+|\.babelrc(?:\.\w+)?|\.swcrc|(?:jest|vitest)[.-]setup\.\w+|setupTests\.\w+)$/;
 function affectsEveryTest(root: string, file: string): "configuration" | "directory" | undefined {
+  // A manual mock replaces a module in tests that never name the mock file.
+  if (/(?:^|\/)__mocks__\//.test(file)) return "configuration";
   if (PROJECT_CONFIG.test(path.posix.basename(file))) return "configuration";
   // Git reports a moved submodule (or an untracked nested repository) as one
   // path; the files that changed inside it are unknown here.
@@ -476,7 +490,7 @@ export function buildPlan(options: PlanOptions = {}): Plan {
     fullSuite = true;
     strategy =
       broad.reason === "configuration"
-        ? "full suite (project configuration changed)"
+        ? "full suite (project configuration or mocks changed)"
         : "full suite (submodule or nested repository changed)";
     command = fullSuiteCommand();
     note = `${printable(broad.file)} can affect tests that do not import it, and related-test selection cannot see those tests. Running the full suite instead.`;
@@ -567,7 +581,7 @@ export function formatPlan(plan: Plan, color = false): string {
     paint("1", "touched-tests"),
     "Repository",
     `  Branch: ${printable(plan.branch)}`,
-    ...(plan.base ? [`  Base: ${plan.base}`] : []),
+    ...(plan.base ? [`  Base: ${printable(plan.base)}`] : []),
     ...(plan.mergeBase ? [`  Merge base: ${plan.mergeBase}`] : []),
     "Changes",
     `  Modified: ${plan.changes.modified}`,
@@ -606,16 +620,20 @@ function detectNoTestsFound(
   code: number | null,
 ): boolean {
   const text = output.replace(ANSI_PATTERN, "");
+  // At the start of a line: text that a test logs is indented. With
+  // passWithNoTests the runners exit 0, but still nothing was verified.
   if (runner === "jest") {
-    return /No tests found, exiting with code 1/.test(text) && !/Test Suites:/.test(text);
+    return (
+      /^No tests found, exiting with code [01]\b/m.test(text) &&
+      !/^(?:PASS|FAIL) |Test Suites:/m.test(text)
+    );
   }
   if (runner === "vitest") {
-    if (fullSuite) return /No test files found, exiting with code 1/.test(text);
+    if (/Test Files\s/.test(text)) return false;
+    if (fullSuite) return /^No test files found, exiting with code [01]\b/m.test(text);
     // "No affected test files found" (Vitest 5), "No test files found,
     // exiting with code 0" (Vitest 3).
-    return (
-      code === 0 && /No (?:affected )?test files found/.test(text) && !/Test Files\s/.test(text)
-    );
+    return code === 0 && /^No (?:affected )?test files found/m.test(text);
   }
   // node --test exits 0 even when it discovers no tests.
   return fullSuite && /(?:ℹ tests 0\b|^# tests 0$)/m.test(text);
@@ -625,6 +643,17 @@ export interface ExecuteOptions {
   timeoutMs?: number;
   capture?: boolean;
 }
+/** Exit code of an interrupted run: 128 + signal number, as shells do. */
+const SIGNAL_EXIT_CODES: Partial<Record<NodeJS.Signals, number>> = {
+  SIGHUP: 129,
+  SIGINT: 130,
+  SIGQUIT: 131,
+  SIGPIPE: 141,
+  SIGTERM: 143,
+};
+/** How long the output may stay open after the runner itself has exited. */
+const OUTPUT_GRACE_MS = 2000;
+
 export async function executePlan(plan: Plan, options: ExecuteOptions = {}): Promise<RunResult> {
   const timeoutMs = validateTimeoutMs(options.timeoutMs ?? DEFAULT_TIMEOUT_MS);
   if (!plan.command) {
@@ -702,36 +731,50 @@ export async function executePlan(plan: Plan, options: ExecuteOptions = {}): Pro
     let timedOut = false;
     let interruptedBy: NodeJS.Signals | null = null;
     let killTimer: NodeJS.Timeout | undefined;
+    let outputTimer: NodeJS.Timeout | undefined;
     const timer = setTimeout(() => {
       timedOut = true;
       killTree("SIGTERM");
       killTimer = setTimeout(() => killTree("SIGKILL"), 2000);
     }, timeoutMs);
-    // Forward SIGINT/SIGTERM/SIGHUP to the runner's process group. Without this,
-    // Ctrl-C kills this process and leaves the detached runner orphaned.
-    // A second signal escalates to SIGKILL.
+    // Forward signals to the runner's process group. Without this, Ctrl-C
+    // kills this process and leaves the detached runner orphaned. A second
+    // signal escalates to SIGKILL.
     const onSignal = (signal: NodeJS.Signals): void => {
       if (interruptedBy) {
         killTree("SIGKILL");
         return;
       }
       interruptedBy = signal;
-      killTree(signal);
+      killTree(signal === "SIGPIPE" ? "SIGTERM" : signal);
       killTimer = setTimeout(() => killTree("SIGKILL"), 5000);
     };
-    const onSigint = (): void => onSignal("SIGINT");
-    const onSigterm = (): void => onSignal("SIGTERM");
-    const onSighup = (): void => onSignal("SIGHUP");
-    process.on("SIGHUP", onSighup);
-    process.on("SIGINT", onSigint);
-    process.on("SIGTERM", onSigterm);
+    const signals: NodeJS.Signals[] = ["SIGHUP", "SIGINT", "SIGTERM"];
+    if (process.platform !== "win32") signals.push("SIGQUIT");
+    for (const signal of signals) process.on(signal, onSignal);
+    // The reader of our output is gone ("| head"): nobody waits for the rest.
+    const onOutputError = (): void => {
+      if (!interruptedBy) onSignal("SIGPIPE");
+    };
+    process.stdout.on("error", onOutputError);
+    process.stderr.on("error", onOutputError);
     const cleanup = (): void => {
       clearTimeout(timer);
-      if (killTimer) clearTimeout(killTimer);
-      process.removeListener("SIGHUP", onSighup);
-      process.removeListener("SIGINT", onSigint);
-      process.removeListener("SIGTERM", onSigterm);
+      clearTimeout(killTimer);
+      clearTimeout(outputTimer);
+      for (const signal of signals) process.removeListener(signal, onSignal);
+      process.stdout.removeListener("error", onOutputError);
+      process.stderr.removeListener("error", onOutputError);
     };
+    // "close" waits for every process that inherited the output, including
+    // one that left the group and that no signal of ours can reach.
+    child.on("exit", () => {
+      clearTimeout(timer);
+      outputTimer = setTimeout(() => {
+        child.stdout?.destroy();
+        child.stderr?.destroy();
+      }, OUTPUT_GRACE_MS);
+    });
     let outputTail = "";
     const forward =
       (target: NodeJS.WriteStream) =>
@@ -763,13 +806,12 @@ export async function executePlan(plan: Plan, options: ExecuteOptions = {}): Pro
     child.on("close", (code) => {
       if (settled) return;
       settled = true;
-      cleanup();
+      clearTimeout(timer);
+      clearTimeout(killTimer);
       const noTestsFound = detectNoTestsFound(plan.runner, plan.fullSuite, outputTail, code);
       let exitCode: number;
       if (timedOut) exitCode = 5;
-      else if (interruptedBy === "SIGINT") exitCode = 130;
-      else if (interruptedBy === "SIGTERM") exitCode = 143;
-      else if (interruptedBy === "SIGHUP") exitCode = 129;
+      else if (interruptedBy) exitCode = SIGNAL_EXIT_CODES[interruptedBy] ?? 5;
       else if (noTestsFound && !plan.fullSuite) {
         // Changed files with no related tests (e.g. README only): not a test
         // failure. Exit 0, but flagged so callers can warn that nothing was
@@ -793,8 +835,13 @@ export async function executePlan(plan: Plan, options: ExecuteOptions = {}): Pro
         noTestsFound,
         signal: interruptedBy,
       };
-      if (timedOut || interruptedBy) void reapGroup().then(() => resolve(result));
-      else resolve(result);
+      // Signals stay handled until the group is gone: a second Ctrl-C must
+      // kill what is left, not just this process.
+      const reaped = timedOut || interruptedBy ? reapGroup() : Promise.resolve();
+      void reaped.then(() => {
+        cleanup();
+        resolve(result);
+      });
     });
   });
 }

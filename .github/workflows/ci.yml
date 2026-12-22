@@ -22,19 +22,7 @@ jobs:
           node-version: 24
           cache: pnpm
       - run: pnpm install --frozen-lockfile
-      # Force patched versions for vulnerable transitive dependencies.
-      - name: Resolve vulnerable transitive dependencies
-        run: |
-          node -e "require('node:fs').writeFileSync('pnpm-workspace.yaml', Buffer.from('YWxsb3dCdWlsZHM6CiAgIkBwYXJjZWwvd2F0Y2hlciI6IGZhbHNlCm92ZXJyaWRlczoKICAiZ2xvYkA+PTkuMC4wIDw9MTQuMC41IjogIl4xNC4wLjkiCiAgIm1pbmltYXRjaEA+PTcuMC4wIDw9MTEuMC43IjogIl4xMS4wLjE5Igo=', 'base64'))"
-          pnpm install --no-frozen-lockfile
-          pnpm audit --audit-level=low
-          echo LOCKFILE_START
-          cat pnpm-lock.yaml
-          echo LOCKFILE_END
-          echo WORKSPACE_START
-          cat pnpm-workspace.yaml
-          echo WORKSPACE_END
-      # Check the complete resolved dependency graph against the registry advisories.
+      # Audit the committed, frozen dependency graph against registry advisories.
       - run: pnpm audit --audit-level=low
       - run: pnpm check
       - run: pnpm coverage

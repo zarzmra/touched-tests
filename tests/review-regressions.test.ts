@@ -1,7 +1,7 @@
 // Findings of an independent review. Each test failed before its fix.
 import { spawn, spawnSync } from "node:child_process";
 import { closeSync, openSync } from "node:fs";
-import { mkdir, mkdtemp, readFile, symlink, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -271,4 +271,164 @@ it.skipIf(process.platform !== "linux")("a report that cannot be written is an e
   });
   closeSync(full);
   expect(r.status).toBe(5);
+});
+
+describe("second review", () => {
+  const vitestProject = (config: string) => ({
+    "package.json": JSON.stringify({ type: "module", devDependencies: { vitest: "*" } }),
+    "vitest.config.js": `export default ${config};\n`,
+    "README.md": "x\n",
+    "app/src/a.js": "export const a = 1;\n",
+    "app/a.test.js":
+      'import { expect, test } from "vitest";\nimport { a } from "./src/a.js";\ntest("a", () => expect(a).toBe(1));\n',
+  });
+  const run = (cwd: string, args: string[], env = {}) =>
+    spawnSync(process.execPath, [cli, "run", ...args], {
+      cwd,
+      encoding: "utf8",
+      env: { ...process.env, ...env },
+    });
+
+  it("without a readable summary, nothing counts as verified", async () => {
+    const dir = await repo(vitestProject('{ test: { reporters: ["json"] } }'));
+    await writeFile(path.join(dir, "README.md"), "changed\n");
+    const plain = run(dir, []);
+    expect(plain.status).toBe(0);
+    expect(plain.stderr).toContain("could not confirm");
+    expect(run(dir, ["--fail-if-none"]).status).toBe(6);
+  }, 60_000);
+
+  it("a run of skipped tests only is not a verified run", async () => {
+    const dir = await repo({
+      "package.json": JSON.stringify({ devDependencies: { jest: "*" } }),
+      "a.test.cjs": 'test.skip("a", () => {});\n',
+      "jest.config.cjs": 'module.exports = { testMatch: ["**/*.test.cjs"] };\n',
+    });
+    expect(run(dir, ["--all", "--fail-if-none"]).status).toBe(6);
+  }, 60_000);
+
+  it("tests that pass are confirmed with every runner", async () => {
+    const node = await repo({
+      "package.json": JSON.stringify({ scripts: { test: "node --test" } }),
+      "a.test.mjs": 'import test from "node:test";\ntest("a", () => {});\n',
+    });
+    const jest = await repo({
+      "package.json": JSON.stringify({ devDependencies: { jest: "*" } }),
+      "a.test.cjs": 'test("a", () => {});\n',
+      "jest.config.cjs": 'module.exports = { testMatch: ["**/*.test.cjs"] };\n',
+    });
+    const vitest = await repo(vitestProject("{}"));
+    for (const dir of [node, jest, vitest]) {
+      const r = run(dir, ["--all", "--fail-if-none"], { FORCE_COLOR: "1" });
+      expect(r.status, r.stdout + r.stderr).toBe(0);
+      expect(r.stderr).not.toContain("could not confirm");
+    }
+  }, 60_000);
+
+  it("a node --test run started inside another one still runs the tests", async () => {
+    const dir = await repo({
+      "package.json": JSON.stringify({ scripts: { test: "node --test" } }),
+      "a.test.mjs": 'import test from "node:test";\ntest("a", () => { throw new Error("x"); });\n',
+    });
+    expect(run(dir, ["--all"], { NODE_TEST_CONTEXT: "child-v8" }).status).toBe(1);
+  }, 60_000);
+
+  it("Vitest with a root directory selects its tests", async () => {
+    const dir = await repo(vitestProject('{ root: "app" }'));
+    await writeFile(path.join(dir, "app/src/a.js"), "export const a = 2;\n");
+    expect(run(dir, []).status).toBe(1);
+  }, 60_000);
+
+  it("the runner's exit code must agree with its message", async () => {
+    const dir = await mkdtemp(path.join(tmpdir(), "touched-tests-code-"));
+    for (const [runner, text, code] of [
+      ["jest", "No tests found, exiting with code 0", 1],
+      ["jest", "No tests found, exiting with code 1", 1],
+      ["vitest", "No test files found, exiting with code 0", 1],
+    ] as const) {
+      const script = path.join(dir, "runner.cjs");
+      await writeFile(
+        script,
+        `console.log(${JSON.stringify(text)}); process.exitCode = ${code};\n`,
+      );
+      const result = await executePlan(craft(dir, runner, [process.execPath, script]), {
+        capture: true,
+      });
+      expect(result, text).toMatchObject({ exitCode: 1, noTestsFound: false });
+    }
+  });
+
+  it("sees changes in submodules whatever the settings or their state", async () => {
+    const inner = await repo({ "inner.cjs": "1\n" });
+    const library = await repo({ "lib.cjs": "1\n" });
+    git(library, ["submodule", "add", "-q", inner, "inner"]);
+    git(library, ["config", "-f", ".gitmodules", "submodule.inner.ignore", "all"]);
+    git(library, ["commit", "-qam", "nested"]);
+    const dir = await repo(jestProject);
+    git(dir, ["submodule", "add", "-q", library, "vendor"]);
+    git(dir, ["submodule", "update", "-q", "--init", "--recursive"]);
+    git(dir, ["commit", "-qm", "submodule"]);
+    expect(getStatus(dir).changes).toEqual([]);
+    const vendor = path.join(dir, "vendor");
+    const strategy = () => buildPlan({ cwd: dir }).strategy;
+
+    await writeFile(path.join(vendor, "inner", "inner.cjs"), "2\n");
+    expect(strategy()).toContain("submodule");
+    git(path.join(vendor, "inner"), ["checkout", "-q", "."]);
+    expect(getStatus(dir).changes).toEqual([]);
+
+    git(vendor, ["config", "status.showUntrackedFiles", "no"]);
+    await writeFile(path.join(vendor, "new.cjs"), "");
+    expect(strategy()).toContain("submodule");
+    await rm(path.join(vendor, "new.cjs"));
+    expect(getStatus(dir).changes).toEqual([]);
+
+    await rm(path.join(vendor, ".git"));
+    expect(strategy()).toContain("submodule");
+  }, 60_000);
+
+  it("an uninitialized, empty submodule is not a change", async () => {
+    const library = await repo({ "lib.cjs": "1\n" });
+    const dir = await repo(jestProject);
+    git(dir, ["submodule", "add", "-q", library, "vendor"]);
+    git(dir, ["commit", "-qm", "submodule"]);
+    git(dir, ["submodule", "deinit", "-q", "-f", "vendor"]);
+    expect(getStatus(dir).changes).toEqual([]);
+  });
+
+  it("a damaged repository does not fall through to the one around it", async () => {
+    const outer = await repo({ ...jestProject, ".gitignore": "node_modules\ninner\n" });
+    const inner = path.join(outer, "inner");
+    await mkdir(path.join(inner, "src"), { recursive: true });
+    git(inner, ["init", "-q"]);
+    await rm(path.join(inner, ".git", "HEAD"));
+    for (const cwd of [inner, path.join(inner, "src")])
+      expect(() => getStatus(cwd)).toThrowError(expect.objectContaining({ exitCode: 3 }));
+  });
+
+  it.skipIf(process.platform !== "linux")(
+    "a full disk while tests run is exit 5",
+    async () => {
+      const dir = await repo(vitestProject("{}"));
+      const full = openSync("/dev/full", "w");
+      const r = spawnSync(process.execPath, [cli, "run", "--all"], {
+        cwd: dir,
+        stdio: ["ignore", full, "ignore"],
+      });
+      closeSync(full);
+      expect(r.status).toBe(5);
+    },
+    60_000,
+  );
+
+  it("a runner that reads its input does not wait forever", async () => {
+    const dir = await mkdtemp(path.join(tmpdir(), "touched-tests-stdin-"));
+    const script = path.join(dir, "runner.cjs");
+    await writeFile(script, 'process.stdin.resume().on("end", () => console.log("done"));\n');
+    const plan = craft(dir, "vitest", [process.execPath, script]);
+    expect(await executePlan(plan, { capture: true, timeoutMs: 5000 })).toMatchObject({
+      timedOut: false,
+      exitCode: 0,
+    });
+  }, 20_000);
 });

@@ -13,7 +13,7 @@
 | 131  | Interrupted by SIGQUIT (forwarded to the runner's process group)                                                                                       |
 | 141  | The reader of the output closed it (for example `\| head`); the runner was ended                                                                       |
 | 143  | Interrupted by SIGTERM (forwarded to the runner's process group)                                                                                       |
-| 6    | Only with `run --fail-if-none`: no test ran (no changed files, or no related tests); nothing was verified                                              |
+| 6    | Only with `run --fail-if-none`: no test ran (no changed files, or no related tests), or the runner's output does not show that any test passed         |
 
 `--fail-if-none` is opt-in: without it, "nothing ran" keeps exiting `0` with
 a warning, as before. Use it in CI where an empty selection must not look like

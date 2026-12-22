@@ -1,5 +1,13 @@
 import { spawn, spawnSync } from "node:child_process";
-import { accessSync, constants, existsSync, readFileSync, statSync } from "node:fs";
+import {
+  accessSync,
+  constants,
+  existsSync,
+  readFileSync,
+  readdirSync,
+  realpathSync,
+  statSync,
+} from "node:fs";
 import path from "node:path";
 
 /** Product name approved by the owner on 2026-12-21. */
@@ -99,6 +107,12 @@ export interface RunResult {
    */
   noTestsFound: boolean;
   /**
+   * True when the runner's own summary says that at least one test passed. A
+   * reporter without a readable summary (json, junit, dot) leaves it false:
+   * the exit code is then the only evidence that anything ran.
+   */
+  testsConfirmed: boolean;
+  /**
    * Signal received by this process and forwarded to the runner, if any.
    * SIGPIPE means that whoever read this process's output closed it.
    */
@@ -188,6 +202,55 @@ function changedFiles(root: string, ...args: string[]): Change[] {
   return parseNameStatusZ(gitOutput(root, ["diff", ...options, ...args]));
 }
 
+/**
+ * Submodules that differ from what is checked out here, looked at from the
+ * inside: `git diff` in the outer repository honors settings of the inner ones
+ * (and of the user) that hide untracked files and nested submodules.
+ */
+function changedSubmodules(root: string): string[] {
+  return gitOutput(root, ["ls-files", "--stage", "-z"])
+    .split("\0")
+    .filter((entry) => entry.startsWith("160000 "))
+    .map((entry) => entry.slice(entry.indexOf("\t") + 1))
+    .filter((name) => hasLocalChanges(path.join(root, name)));
+}
+function hasLocalChanges(submodule: string): boolean {
+  let entries: string[];
+  try {
+    entries = readdirSync(submodule);
+  } catch {
+    return false; // not on disk: git diff reports a deletion
+  }
+  if (entries.length === 0) return false; // not initialized
+  if (!entries.includes(".git")) return true; // files that no repository tracks
+  const status = git(submodule, [
+    "status",
+    "--porcelain",
+    "-z",
+    "--untracked-files=normal",
+    "--ignore-submodules=none",
+  ]);
+  if (status.status !== 0 || status.stdout !== "") return true;
+  const top = git(submodule, ["rev-parse", "--show-prefix"]);
+  // A prefix means that git took the outer repository: this one is damaged.
+  if (top.status !== 0 || top.stdout.trim() !== "") return true;
+  return changedSubmodules(submodule).length > 0;
+}
+
+/** Git skips a damaged repository and answers for the one around it. */
+function assertNoRepositoryBetween(cwd: string, root: string): void {
+  const top = realpathSync.native(root);
+  let dir = realpathSync.native(cwd);
+  while (dir !== top && path.dirname(dir) !== dir) {
+    if (existsSync(path.join(dir, ".git")))
+      throw new TouchedTestsError(
+        `The Git repository at ${printable(dir)} is damaged, so the changed files are unknown.`,
+        3,
+      );
+    dir = path.dirname(dir);
+  }
+}
+
 export function getStatus(cwd: string, base?: string): RepoStatus {
   // An unset CI variable must not silently compare against HEAD.
   if (base !== undefined && !base.trim())
@@ -195,7 +258,8 @@ export function getStatus(cwd: string, base?: string): RepoStatus {
   const top = git(cwd, ["rev-parse", "--show-toplevel"]);
   if (top.status !== 0)
     throw new TouchedTestsError(`Not a git repository: ${cwd}. Run inside a git working tree.`, 3);
-  const root = top.stdout.trim();
+  const root = top.stdout.replace(/\r?\n$/, "");
+  assertNoRepositoryBetween(cwd, root);
   const branchOut = git(root, ["branch", "--show-current"]);
   const branch = branchOut.stdout.trim() || "(detached HEAD)";
   let changes: Change[];
@@ -228,6 +292,11 @@ export function getStatus(cwd: string, base?: string): RepoStatus {
         : [...changedFiles(root, "--cached"), ...changedFiles(root)];
   }
   const known = new Set(changes.map((c) => c.path));
+  for (const name of changedSubmodules(root)) {
+    if (known.has(name)) continue;
+    known.add(name);
+    changes.push({ status: "modified", path: name });
+  }
   const untracked = gitOutput(root, ["ls-files", "--others", "--exclude-standard", "-z"])
     .split("\0")
     .filter((p) => p && !known.has(p))
@@ -497,7 +566,13 @@ export function buildPlan(options: PlanOptions = {}): Plan {
   } else if (runner === "vitest" || runner === "jest") {
     const related =
       runner === "vitest"
-        ? [getBin(), "related", "--run", ...changedFiles.map(safeFileArg)]
+        ? // Absolute: Vitest resolves relative paths against its own "root".
+          [
+            getBin(),
+            "related",
+            "--run",
+            ...changedFiles.map((file) => path.join(status.root, file)),
+          ]
         : [getBin(), "--findRelatedTests", ...changedFiles.map(safeFileArg)];
     if (commandLength(related) > MAX_COMMAND_CHARS) {
       // Too many changed files for one command line (Windows caps it at
@@ -568,7 +643,7 @@ export function displayCommand(command: string[] | null, root: string): string {
         // argument ("related", "--run") would resolve it against the
         // process cwd and corrupt the displayed command on Windows.
         const rel = path.relative(root, part);
-        if (rel && !rel.startsWith("..")) shown = rel;
+        if (rel && !rel.startsWith("..")) shown = safeFileArg(rel);
       }
       return quoteForDisplay(shown);
     })
@@ -623,21 +698,28 @@ function detectNoTestsFound(
   // At the start of a line: text that a test logs is indented. With
   // passWithNoTests the runners exit 0, but still nothing was verified.
   if (runner === "jest") {
-    return (
-      /^No tests found, exiting with code [01]\b/m.test(text) &&
-      !/^(?:PASS|FAIL) |Test Suites:/m.test(text)
-    );
+    if (/^(?:PASS|FAIL) |Test Suites:/m.test(text)) return false;
+    return code === 1
+      ? /^No tests found, exiting with code 1\r?\nRun with `--passWithNoTests`/m.test(text)
+      : code === 0 && /^No tests found, exiting with code 0\b/m.test(text);
   }
   if (runner === "vitest") {
     if (/Test Files\s/.test(text)) return false;
-    if (fullSuite) return /^No test files found, exiting with code [01]\b/m.test(text);
-    // "No affected test files found" (Vitest 5), "No test files found,
-    // exiting with code 0" (Vitest 3).
-    return code === 0 && /^No (?:affected )?test files found/m.test(text);
+    if (new RegExp(`^No test files found, exiting with code ${code}\\b`, "m").test(text))
+      return true;
+    // "No affected test files found" (Vitest 5).
+    return !fullSuite && code === 0 && /^No (?:affected )?test files found/m.test(text);
   }
   // node --test exits 0 even when it discovers no tests.
   return fullSuite && /(?:ℹ tests 0\b|^# tests 0$)/m.test(text);
 }
+
+/** The line of the runner's summary that counts passed tests, if above zero. */
+const PASSED_TESTS: Record<RunnerId, RegExp> = {
+  jest: /^Tests: .*\b[1-9]\d* passed/m,
+  vitest: /^\s*Tests\s.*\b[1-9]\d* passed/m,
+  node: /^(?:ℹ|#) pass [1-9]/m,
+};
 
 export interface ExecuteOptions {
   timeoutMs?: number;
@@ -665,6 +747,7 @@ export async function executePlan(plan: Plan, options: ExecuteOptions = {}): Pro
       durationMs: 0,
       timedOut: false,
       noTestsFound: false,
+      testsConfirmed: false,
       signal: null,
     };
   }
@@ -674,6 +757,10 @@ export async function executePlan(plan: Plan, options: ExecuteOptions = {}): Pro
   const isJsEntry = /\.(?:mjs|cjs|js)$/.test(bin) && bin !== process.execPath;
   const spawnBin = isJsEntry ? process.execPath : bin;
   const spawnArgs = isJsEntry ? [bin, ...args] : args;
+  // Set while this tool itself runs under node --test; the runner would then
+  // take itself for a test file and run nothing.
+  const env = { ...process.env };
+  delete env["NODE_TEST_CONTEXT"];
   const started = Date.now();
   return await new Promise<RunResult>((resolve) => {
     const child = spawn(spawnBin, spawnArgs, {
@@ -684,7 +771,9 @@ export async function executePlan(plan: Plan, options: ExecuteOptions = {}): Pro
       detached: process.platform !== "win32",
       // Always pipe (and forward live) so "no tests found" can be told apart
       // from "tests failed" in the runner's own output.
-      stdio: "pipe",
+      // No input: a runner waiting for it would only end at the timeout.
+      stdio: ["ignore", "pipe", "pipe"],
+      env,
     });
     const killTree = (signal: NodeJS.Signals): void => {
       try {
@@ -753,7 +842,10 @@ export async function executePlan(plan: Plan, options: ExecuteOptions = {}): Pro
     if (process.platform !== "win32") signals.push("SIGQUIT");
     for (const signal of signals) process.on(signal, onSignal);
     // The reader of our output is gone ("| head"): nobody waits for the rest.
-    const onOutputError = (): void => {
+    // Any other failure (full disk) also ends the run, as an error.
+    let outputFailed = false;
+    const onOutputError = (err: NodeJS.ErrnoException): void => {
+      outputFailed ||= err.code !== "EPIPE";
       if (!interruptedBy) onSignal("SIGPIPE");
     };
     process.stdout.on("error", onOutputError);
@@ -776,11 +868,16 @@ export async function executePlan(plan: Plan, options: ExecuteOptions = {}): Pro
       }, OUTPUT_GRACE_MS);
     });
     let outputTail = "";
+    let testsConfirmed = false;
     const forward =
       (target: NodeJS.WriteStream) =>
       (d: Buffer): void => {
         target.write(d);
         outputTail = (outputTail + d.toString("utf8")).slice(-65_536);
+        // Checked as it arrives: a long coverage table can follow it.
+        testsConfirmed ||= PASSED_TESTS[plan.runner].test(
+          outputTail.slice(-d.length - 1000).replace(ANSI_PATTERN, ""),
+        );
       };
     child.stdout?.on("data", forward(options.capture ? process.stderr : process.stdout));
     child.stderr?.on("data", forward(process.stderr));
@@ -800,6 +897,7 @@ export async function executePlan(plan: Plan, options: ExecuteOptions = {}): Pro
         durationMs: Date.now() - started,
         timedOut,
         noTestsFound: false,
+        testsConfirmed: false,
         signal: interruptedBy,
       });
     });
@@ -810,7 +908,7 @@ export async function executePlan(plan: Plan, options: ExecuteOptions = {}): Pro
       clearTimeout(killTimer);
       const noTestsFound = detectNoTestsFound(plan.runner, plan.fullSuite, outputTail, code);
       let exitCode: number;
-      if (timedOut) exitCode = 5;
+      if (timedOut || outputFailed) exitCode = 5;
       else if (interruptedBy) exitCode = SIGNAL_EXIT_CODES[interruptedBy] ?? 5;
       else if (noTestsFound && !plan.fullSuite) {
         // Changed files with no related tests (e.g. README only): not a test
@@ -833,6 +931,7 @@ export async function executePlan(plan: Plan, options: ExecuteOptions = {}): Pro
         durationMs: Date.now() - started,
         timedOut,
         noTestsFound,
+        testsConfirmed,
         signal: interruptedBy,
       };
       // Signals stay handled until the group is gone: a second Ctrl-C must

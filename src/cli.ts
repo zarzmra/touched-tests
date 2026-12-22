@@ -149,14 +149,25 @@ export function createProgram(): Command {
             );
           const executed = await executePlan(plan, { timeoutMs, capture: opts.format === "json" });
           // --fail-if-none: "nothing ran" must not look like a pass in CI.
-          const noneRan = !executed.executed || executed.noTestsFound;
+          const unconfirmed =
+            executed.executed &&
+            executed.exitCode === 0 &&
+            !executed.noTestsFound &&
+            !executed.testsConfirmed;
+          const noneRan = !executed.executed || executed.noTestsFound || unconfirmed;
           const result =
             opts.failIfNone && noneRan && executed.exitCode === 0
               ? { ...executed, exitCode: 6 }
               : executed;
           if (opts.failIfNone && noneRan && result.exitCode === 6)
             console.error(
-              "Error: --fail-if-none: no test ran, so nothing was verified (exit 6). Use --all to run the full suite.",
+              unconfirmed
+                ? "Error: --fail-if-none: the runner's output does not show that any test passed (exit 6)."
+                : "Error: --fail-if-none: no test ran, so nothing was verified (exit 6). Use --all to run the full suite.",
+            );
+          if (unconfirmed)
+            console.error(
+              "Warning: could not confirm that any test ran: the runner exited 0, but its output has no summary with passed tests (only skipped tests, or a reporter such as json, junit or dot).",
             );
           if (result.noTestsFound && !plan.fullSuite) {
             console.error(

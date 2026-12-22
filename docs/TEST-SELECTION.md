@@ -12,7 +12,8 @@ Selection itself is delegated to the runner's native module graph — this
 tool does not build its own graph and cannot guarantee dynamic dependencies
 are found. Changed-file arguments that start with `-` (a root file literally
 named `--version` or `--passWithNoTests`) are passed with a `./` prefix, the
-form both Jest and Vitest accept as a file rather than a flag, so a filename
+form Jest accepts as a file rather than a flag; Vitest gets absolute paths,
+because it resolves relative ones against its own `root`. So a filename
 can never inject runner options. The plan prints the exact command.
 
 ## Deletions and renames run the full suite

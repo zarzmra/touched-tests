@@ -35,6 +35,16 @@ All notable changes to this project will be documented in this file.
   runner (exit 141).
 - The run no longer hangs, with or without a timeout, when a detached process
   keeps the output open.
+- A run that exits 0 without a readable summary of passed tests is reported as
+  not confirmed (`testsConfirmed`), and `--fail-if-none` fails it.
+- Vitest projects with a custom `root` select their tests: changed files are
+  passed as absolute paths.
+- Running under `node --test` (`NODE_TEST_CONTEXT`) no longer skips every test.
+- Submodules are inspected from the inside, so nested ones, untracked files and
+  damaged ones count as changes. A damaged repository inside another one is an
+  error instead of answering for the outer one.
+- The runner's exit code must agree with its "no tests" message, and the
+  runner gets no input, so one that reads it does not wait for the timeout.
 - Changes in `__mocks__` and in conventionally named setup files run the full
   suite.
 - A report that cannot be written (full disk) exits 5.

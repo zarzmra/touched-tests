@@ -15,8 +15,9 @@ stashes. `git diff` may refresh the file timestamps cached in `.git/index`, as
 it does when you run it. No dependencies are installed automatically.
 
 The runner runs in its own process group. Timeout kills the group with
-SIGTERM, then SIGKILL after 2s; when the runner exits first, any process of the
-group still alive after 1s is killed too. On Windows, which has no process
+SIGTERM, then SIGKILL after 2s; if the runner exits first, any process of the
+group still alive after 1s is killed too. After a run that ends by itself,
+processes that tests left behind are not touched. On Windows, which has no process
 groups, `%SystemRoot%\System32\taskkill.exe /T /F` ends the process tree.
 SIGINT/SIGTERM/SIGHUP/SIGQUIT received by this tool (Ctrl-C, CI cancellation)
 are forwarded to the runner's process group; a second signal, also while the

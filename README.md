@@ -29,6 +29,9 @@ full-suite fallback for `node --test`, which has no related-test selection.
   configuration, `__mocks__`) and changed submodules also run the full suite.
 - Changes with no related tests (e.g. README only) exit 0 with an explicit
   warning and `noTestsFound: true` in JSON — distinct from tests failing.
+- A run that exits 0 without a readable count of passed tests (only skipped
+  tests, or a `json`/`junit`/`dot` reporter) gets a warning and
+  `testsConfirmed: false`; `--fail-if-none` turns it into exit 6.
 - Runner detection from dependencies, config files, and the test script;
   ambiguity is an error with `--runner` to choose, never a guess.
 - `--dry-run`, `--all`, `--timeout`, `--fail-if-none`, terminal and JSON output.
@@ -130,8 +133,8 @@ runner's process group so nothing is orphaned. See `docs/SECURITY.md`.
 Node.js 24+ and git. The current GitHub Actions matrix has passed on Ubuntu,
 macOS, and Windows with Node.js 24; each job runs the frozen-lockfile install,
 full check, and coverage suite, then packs the package with `npm pack`, installs the tarball into a clean project outside the repository (with the repository's `dist/` moved away) and runs the installed CLI through `npx` and its bin shim (`--version`, `--help`, invalid command and option exit codes). On Windows there are no POSIX signals or
-process groups, so SIGINT/SIGTERM handling terminates the runner child process
-rather than a process group. The runner is not started through a shell or a
+process groups, so SIGINT/SIGTERM handling ends the runner's process tree with
+`taskkill`. The runner is not started through a shell or a
 `.cmd` shim: its JavaScript entry point is resolved from
 `node_modules/<runner>/package.json` (`bin`) and executed with the current Node
 binary, keeping changed filenames as separate argv entries on every platform.

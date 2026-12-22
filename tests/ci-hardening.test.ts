@@ -6,13 +6,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { main } from "../src/cli.js";
-import {
-  MAX_COMMAND_CHARS,
-  buildPlan,
-  commandLength,
-  displayCommand,
-  safeFileArg,
-} from "../src/index.js";
+import { MAX_COMMAND_CHARS, buildPlan, commandLength, displayCommand } from "../src/index.js";
 
 function git(cwd: string, args: string[]): void {
   const r = spawnSync("git", args, { cwd, encoding: "utf8" });
@@ -113,10 +107,9 @@ describe("P2-5 command-line length", () => {
     const plan = buildPlan({ cwd: dir });
     expect(plan.fullSuite).toBe(false);
     const args = plan.command?.slice(3) ?? [];
-    expect(args.sort()).toEqual(names.map(safeFileArg).sort());
-    expect(args).toContain("./--version.js");
-    expect(args).toContain("./-x.js");
-    expect(displayCommand(plan.command, dir)).toContain('"src/con espacio.js"');
+    expect(args.sort()).toEqual(names.map((name) => `${plan.repository}/${name}`).sort());
+    expect(displayCommand(plan.command, plan.repository)).toContain(" ./--version.js");
+    expect(displayCommand(plan.command, plan.repository)).toContain('"src/con espacio.js"');
   });
 
   it("many changed files exceeding the limit fall back to the full suite", async () => {

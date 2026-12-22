@@ -973,7 +973,8 @@ describe("executePlan exit-code and no-tests mapping", () => {
       {
         runner: "jest",
         fullSuite: false,
-        output: "No tests found, exiting with code 1\n",
+        output:
+          "No tests found, exiting with code 1\nRun with `--passWithNoTests` to exit with code 0\n",
         runnerCode: 1,
         noTestsFound: true,
         exitCode: 0,
@@ -991,7 +992,8 @@ describe("executePlan exit-code and no-tests mapping", () => {
       {
         runner: "jest",
         fullSuite: true,
-        output: "\x1b[31mNo tests found, exiting with code 1\x1b[0m\n",
+        output:
+          "\x1b[31mNo tests found, exiting with code 1\x1b[0m\nRun with `--passWithNoTests` to exit with code 0\n",
         runnerCode: 1,
         noTestsFound: true,
         exitCode: 4,

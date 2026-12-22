@@ -12,6 +12,7 @@ import {
   formatPlan,
   getStatus,
   parseTimeoutMs,
+  printable,
 } from "./index.js";
 
 interface CommonOpts {
@@ -57,10 +58,12 @@ export function createProgram(): Command {
         if (opts.format === "json") console.log(JSON.stringify(status, null, 2));
         else {
           console.log(
-            `Repository: ${status.root}\nBranch: ${status.branch}${status.base ? `\nBase: ${status.base}` : ""}${status.mergeBase ? `\nMerge base: ${status.mergeBase}` : ""}\nChanged files: ${status.changes.length}`,
+            `Repository: ${status.root}\nBranch: ${printable(status.branch)}${status.base ? `\nBase: ${printable(status.base)}` : ""}${status.mergeBase ? `\nMerge base: ${status.mergeBase}` : ""}\nChanged files: ${status.changes.length}`,
           );
           for (const c of status.changes)
-            console.log(`  ${c.status}  ${c.from ? `${c.from} -> ` : ""}${c.path}`);
+            console.log(
+              `  ${c.status}  ${c.from ? `${printable(c.from)} -> ` : ""}${printable(c.path)}`,
+            );
         }
       } catch (err) {
         fail(err);
@@ -78,8 +81,8 @@ export function createProgram(): Command {
       if (!validFormat(opts.format)) return;
       try {
         const plan = buildPlan({
-          ...(opts.base ? { base: opts.base } : {}),
-          ...(opts.runner ? { runner: opts.runner } : {}),
+          ...(opts.base !== undefined ? { base: opts.base } : {}),
+          ...(opts.runner !== undefined ? { runner: opts.runner } : {}),
           all: opts.all ?? false,
         });
         if (opts.format === "json") console.log(JSON.stringify(plan, null, 2));
@@ -125,8 +128,8 @@ export function createProgram(): Command {
         }
         try {
           const plan = buildPlan({
-            ...(opts.base ? { base: opts.base } : {}),
-            ...(opts.runner ? { runner: opts.runner } : {}),
+            ...(opts.base !== undefined ? { base: opts.base } : {}),
+            ...(opts.runner !== undefined ? { runner: opts.runner } : {}),
             all: opts.all ?? false,
           });
           if (opts.dryRun) {
@@ -146,14 +149,25 @@ export function createProgram(): Command {
             );
           const executed = await executePlan(plan, { timeoutMs, capture: opts.format === "json" });
           // --fail-if-none: "nothing ran" must not look like a pass in CI.
-          const noneRan = !executed.executed || executed.noTestsFound;
+          const unconfirmed =
+            executed.executed &&
+            executed.exitCode === 0 &&
+            !executed.noTestsFound &&
+            !executed.testsConfirmed;
+          const noneRan = !executed.executed || executed.noTestsFound || unconfirmed;
           const result =
             opts.failIfNone && noneRan && executed.exitCode === 0
               ? { ...executed, exitCode: 6 }
               : executed;
           if (opts.failIfNone && noneRan && result.exitCode === 6)
             console.error(
-              "Error: --fail-if-none: no test ran, so nothing was verified (exit 6). Use --all to run the full suite.",
+              unconfirmed
+                ? "Error: --fail-if-none: the runner's output does not show that any test passed (exit 6)."
+                : "Error: --fail-if-none: no test ran, so nothing was verified (exit 6). Use --all to run the full suite.",
+            );
+          if (unconfirmed)
+            console.error(
+              "Warning: could not confirm that any test ran: the runner exited 0, but its output has no summary with passed tests (only skipped tests, or a reporter such as json, junit or dot).",
             );
           if (result.noTestsFound && !plan.fullSuite) {
             console.error(
@@ -230,5 +244,15 @@ export async function main(argv: string[] = process.argv): Promise<number> {
 }
 
 if (isEntryPoint()) {
+  // A reader that leaves early ("| head") is not an error; a report that
+  // could not be written (full disk) is.
+  let outputFailed = false;
+  for (const stream of [process.stdout, process.stderr])
+    stream.on("error", (err: NodeJS.ErrnoException) => {
+      outputFailed ||= err.code !== "EPIPE";
+    });
+  process.on("exit", () => {
+    if (outputFailed && !process.exitCode) process.exitCode = 5;
+  });
   process.exitCode = await main();
 }

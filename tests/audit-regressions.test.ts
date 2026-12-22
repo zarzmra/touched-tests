@@ -171,7 +171,8 @@ describe("flag injection through filenames", () => {
     );
     await writeFile(path.join(dir, "--version"), "export default 42;\n// touched\n");
     const plan = buildPlan({ cwd: dir });
-    expect(plan.command?.slice(1)).toEqual(["related", "--run", "./--version"]);
+    expect(plan.command?.slice(1)).toEqual(["related", "--run", `${plan.repository}/--version`]);
+    expect(formatPlan(plan)).toContain("vitest related --run ./--version");
     expect(formatPlan(plan)).toContain("vitest related --run ./--version");
     const result = await executePlan(plan, { capture: true });
     expect(result.exitCode).toBe(0);
@@ -182,7 +183,7 @@ describe("flag injection through filenames", () => {
     const dir = await repo({ ...vitestProject, "--passWithNoTests": "export default 43;\n" }, true);
     await writeFile(path.join(dir, "--passWithNoTests"), "export default 43;\n// touched\n");
     const plan = buildPlan({ cwd: dir });
-    expect(plan.command).toContain("./--passWithNoTests");
+    expect(plan.command).toContain(`${plan.repository}/--passWithNoTests`);
     expect(plan.command).not.toContain("--passWithNoTests");
     const result = await executePlan(plan, { capture: true });
     // No test imports it: honestly flagged as no related tests, not a
@@ -290,7 +291,7 @@ describe("--base compares from the merge base (PR semantics)", () => {
     expect(status.mergeBase).toBe(fork);
     expect(status.changes.map((c) => c.path)).toEqual(["src/math.js"]);
     const plan = buildPlan({ cwd: dir, base: "main" });
-    expect(plan.command?.slice(1)).toEqual(["related", "--run", "src/math.js"]);
+    expect(plan.command?.slice(1)).toEqual(["related", "--run", `${plan.repository}/src/math.js`]);
     expect(plan.mergeBase).toBe(fork);
   }, 60_000);
 });
@@ -575,7 +576,7 @@ describe("Windows runner resolution and command display", () => {
     await writeFile(path.join(dir, "src/math.js"), "export const add = (a, b) => a + b + 0;\n");
     const plan = buildPlan({ cwd: dir });
     expect(plan.command?.[0]).toMatch(/node_modules[/\\]vitest[/\\]vitest\.mjs$/);
-    expect(plan.command?.slice(1)).toEqual(["related", "--run", "src/math.js"]);
+    expect(plan.command?.slice(1)).toEqual(["related", "--run", `${plan.repository}/src/math.js`]);
     expect(formatPlan(plan)).toContain("vitest related --run src/math.js");
     const result = await executePlan(plan, { capture: true });
     expect(result.exitCode).toBe(0);

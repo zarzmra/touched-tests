@@ -25,8 +25,13 @@ full-suite fallback for `node --test`, which has no related-test selection.
   files your branch never touched; missing refs fail clearly (never fetches).
 - Deleted or renamed files run the full suite (related selection cannot see
   tests importing a file that no longer exists) instead of "nothing to run".
+- Project-wide files (`package.json`, lockfiles, `tsconfig*.json`, runner
+  configuration, `__mocks__`) and changed submodules also run the full suite.
 - Changes with no related tests (e.g. README only) exit 0 with an explicit
   warning and `noTestsFound: true` in JSON — distinct from tests failing.
+- A run that exits 0 without a readable count of passed tests (only skipped
+  tests, or a `json`/`junit`/`dot` reporter) gets a warning and
+  `testsConfirmed: false`; `--fail-if-none` turns it into exit 6.
 - Runner detection from dependencies, config files, and the test script;
   ambiguity is an error with `--runner` to choose, never a guess.
 - `--dry-run`, `--all`, `--timeout`, `--fail-if-none`, terminal and JSON output.
@@ -34,7 +39,8 @@ full-suite fallback for `node --test`, which has no related-test selection.
   Windows command-line limit (32,767 characters); file names are always
   separate argv entries, never joined through a shell.
 - Documented exit codes, runner exit code preserved in JSON.
-- No shell execution, no repository mutation, no telemetry.
+- No shell execution, no telemetry, and no change to commits, branches or files
+  (Git may refresh the file timestamps cached in `.git/index`).
 
 ## Installation
 
@@ -73,9 +79,9 @@ Exit codes: `0` success, nothing to run, or no related tests (with warning;
 `6` instead with `--fail-if-none`),
 `1` tests failed, `2` invalid CLI usage/configuration, `3` git error (not a
 repo, missing reference, no merge base), `4` runner not detected/ambiguous,
-missing from `node_modules/.bin`, or empty full suite, `5` execution error
-or timeout, `130`/`143` interrupted by SIGINT/SIGTERM (forwarded to the
-runner's process group). `--timeout <ms>` accepts an integer from 1 to
+missing from `node_modules`, or empty full suite, `5` execution error
+or timeout, `130`/`143`/`129`/`131` interrupted by SIGINT/SIGTERM/SIGHUP/SIGQUIT (forwarded to the
+runner's process group), `141` output closed by its reader. `--timeout <ms>` accepts an integer from 1 to
 86,400,000. See `docs/EXIT-CODES.md`.
 
 ## Examples
@@ -109,13 +115,14 @@ Execution
 ## Configuration
 
 None of its own. It reads `package.json` and runner config files to detect the
-runner, and executes only the runner binary from the project's
-`node_modules/.bin` — never a `vitest`/`jest` found on PATH. If the local
+runner, and executes only the runner installed in the project's
+`node_modules` (its JavaScript entry point, or the `node_modules/.bin` shim on
+Linux and macOS when that cannot be resolved) — never a `vitest`/`jest` found on PATH. If the local
 binary is missing it fails with exit 4; install dependencies first.
 
 ## Security
 
-Only the project's own `node_modules/.bin` runner binary is spawned, with an
+Only the runner installed in the project's own `node_modules` is spawned, with an
 argument array and no shell; dash-leading filenames are passed with a `./`
 prefix so they cannot inject runner flags. Git is read-only here: no fetch,
 commit, checkout, reset, or stash. SIGINT/SIGTERM are forwarded to the
@@ -126,8 +133,8 @@ runner's process group so nothing is orphaned. See `docs/SECURITY.md`.
 Node.js 24+ and git. The current GitHub Actions matrix has passed on Ubuntu,
 macOS, and Windows with Node.js 24; each job runs the frozen-lockfile install,
 full check, and coverage suite, then packs the package with `npm pack`, installs the tarball into a clean project outside the repository (with the repository's `dist/` moved away) and runs the installed CLI through `npx` and its bin shim (`--version`, `--help`, invalid command and option exit codes). On Windows there are no POSIX signals or
-process groups, so SIGINT/SIGTERM handling terminates the runner child process
-rather than a process group. The runner is not started through a shell or a
+process groups, so SIGINT/SIGTERM handling ends the runner's process tree with
+`taskkill`. The runner is not started through a shell or a
 `.cmd` shim: its JavaScript entry point is resolved from
 `node_modules/<runner>/package.json` (`bin`) and executed with the current Node
 binary, keeping changed filenames as separate argv entries on every platform.
@@ -136,7 +143,12 @@ binary, keeping changed filenames as separate argv entries on every platform.
 
 - Selection accuracy is the runner's module graph; dynamic dependencies can be
   missed. A selected run does not prove the full suite passes.
-- `node --test` projects always run the full suite (documented fallback).
+- `node --test` projects always run the full suite (documented fallback) with
+  Node's default file discovery: flags and patterns in the test script are not applied.
+- Files that Git was told not to check (`git update-index --assume-unchanged` or
+  `--skip-worktree`, sparse checkout, `core.ignoreStat`) are not seen as changed.
+- Files that tests read without importing them (fixtures, `.env`) do not select
+  those tests; use `--all`.
 - One runner per run; monorepo package filtering is Turborepo's job.
 - Jest does not index extensionless files, so a changed extensionless file
   selects no related tests there (reported explicitly, never a silent pass);

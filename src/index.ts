@@ -534,7 +534,7 @@ export function printable(text: string): string {
  */
 function quoteForDisplay(arg: string): string {
   const text = printable(arg);
-  if (/[$`"'!;&|<>*?()[\]{}#~]/.test(text)) return `'${text.replaceAll("'", "'\\''")}'`;
+  if (/[$`"'!;&|<>*?()[\]{}]|^[~#]/.test(text)) return `'${text.replaceAll("'", "'\\''")}'`;
   return /\s/.test(text) ? JSON.stringify(text) : text;
 }
 

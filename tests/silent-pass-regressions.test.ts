@@ -246,6 +246,11 @@ describe("printed commands", () => {
       "vitest '$(touch x).js' 'it'\\''s`y`.js'",
     );
   });
+  it("leaves Windows short paths alone and quotes a leading tilde", () => {
+    expect(displayCommand(["vitest.mjs", "RUNNER~1/a.js", "~x.js"], root)).toBe(
+      "vitest RUNNER~1/a.js '~x.js'",
+    );
+  });
   it("replaces control characters", () => {
     expect(displayCommand(["vitest.mjs", "a\u001b[2Jb\u202e.js"], root)).not.toMatch(
       // eslint-disable-next-line no-control-regex -- matching control characters is the point

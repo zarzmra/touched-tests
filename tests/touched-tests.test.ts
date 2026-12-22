@@ -118,11 +118,7 @@ describe("plan and run", () => {
     await writeFile(path.join(dir, "src/math.js"), "export const add = (a, b) => a + b + 0;\n");
     const plan = buildPlan({ cwd: dir });
     expect(plan.runner).toBe("vitest");
-    expect(plan.command?.slice(1)).toEqual([
-      "related",
-      "--run",
-      path.join(plan.repository, "src/math.js"),
-    ]);
+    expect(plan.command?.slice(1)).toEqual(["related", "--run", `${plan.repository}/src/math.js`]);
     expect(plan.fullSuite).toBe(false);
     expect(formatPlan(plan)).toContain("vitest related --run src/math.js");
     const before = git(dir, ["status", "--porcelain"]);

@@ -567,12 +567,7 @@ export function buildPlan(options: PlanOptions = {}): Plan {
     const related =
       runner === "vitest"
         ? // Absolute: Vitest resolves relative paths against its own "root".
-          [
-            getBin(),
-            "related",
-            "--run",
-            ...changedFiles.map((file) => path.join(status.root, file)),
-          ]
+          [getBin(), "related", "--run", ...changedFiles.map((file) => `${status.root}/${file}`)]
         : [getBin(), "--findRelatedTests", ...changedFiles.map(safeFileArg)];
     if (commandLength(related) > MAX_COMMAND_CHARS) {
       // Too many changed files for one command line (Windows caps it at
@@ -643,7 +638,9 @@ export function displayCommand(command: string[] | null, root: string): string {
         // argument ("related", "--run") would resolve it against the
         // process cwd and corrupt the displayed command on Windows.
         const rel = path.relative(root, part);
-        if (rel && !rel.startsWith("..")) shown = safeFileArg(rel);
+        // Changed files use "/" on every system, as git reports them.
+        if (rel && !rel.startsWith(".."))
+          shown = safeFileArg(part.includes("\\") ? rel : rel.replaceAll("\\", "/"));
       }
       return quoteForDisplay(shown);
     })

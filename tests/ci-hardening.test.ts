@@ -107,7 +107,7 @@ describe("P2-5 command-line length", () => {
     const plan = buildPlan({ cwd: dir });
     expect(plan.fullSuite).toBe(false);
     const args = plan.command?.slice(3) ?? [];
-    expect(args.sort()).toEqual(names.map((name) => path.join(plan.repository, name)).sort());
+    expect(args.sort()).toEqual(names.map((name) => `${plan.repository}/${name}`).sort());
     expect(displayCommand(plan.command, plan.repository)).toContain(" ./--version.js");
     expect(displayCommand(plan.command, plan.repository)).toContain('"src/con espacio.js"');
   });

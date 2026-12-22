@@ -12,9 +12,14 @@ Git commands are read-only (`rev-parse`, `branch`, `diff`, `ls-files`,
 stashes. No dependencies are installed automatically.
 
 The runner runs in its own process group. Timeout kills the group with
-SIGTERM, then SIGKILL after 2s. SIGINT/SIGTERM received by this tool (Ctrl-C,
+SIGTERM, then SIGKILL after 2s; when the runner exits first, any process of the
+group still alive after 1s is killed too. On Windows, which has no process
+groups, `%SystemRoot%\System32\taskkill.exe /T /F` ends the process tree.
+SIGINT/SIGTERM/SIGHUP received by this tool (Ctrl-C,
 CI cancellation) are forwarded to the runner's process group so no runner or
 grandchild is left orphaned; a second signal escalates to SIGKILL. The tool
-then exits 130 (SIGINT) or 143 (SIGTERM). `--timeout` is validated to an
+then exits 130 (SIGINT), 143 (SIGTERM) or 129 (SIGHUP). `--timeout` is validated to an
 integer between 1 and 86,400,000 ms so it can never overflow `setTimeout`.
-No telemetry.
+Printed commands quote file names with shell
+metacharacters and replace control characters, so a hostile file name cannot
+run anything when the command is copied or alter the terminal. No telemetry.

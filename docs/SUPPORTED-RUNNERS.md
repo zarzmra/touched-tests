@@ -6,6 +6,11 @@
 | Jest                | `jest` dependency/config/`jest` key, or test script    | `jest --findRelatedTests <changed files>`          | `jest`        |
 | Node.js test runner | `node --test` test script                              | none exists — full-suite fallback, labeled as such | `node --test` |
 
+For `node --test`, the full suite is `node --test` with Node's default file
+discovery. Flags and file patterns in the project's test script (`--import`,
+`--require`, explicit globs) are **not** applied: if the script needs them, run
+the script itself, because this fallback could run fewer tests.
+
 Multiple detected runners is an error (exit 4) unless `--runner` chooses one.
 The Vitest/Jest binary must exist in the project's `node_modules/.bin`; a
 runner found only on PATH is refused (exit 4).

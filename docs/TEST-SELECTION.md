@@ -23,6 +23,16 @@ unchanged, so selection from the remaining files would never pick them.
 Reporting "nothing to run" would hide a broken suite, so any deletion or
 rename makes the plan a full-suite run, labeled as such in the plan output.
 
+## Project-wide files run the full suite
+
+A change to `package.json`, a lockfile, `tsconfig*.json`/`jsconfig*.json`, or a
+Vitest, Vite, Jest, Babel or SWC configuration file can change every test
+without being imported by any. The same goes for a moved submodule or a nested
+repository, which git reports as a single path. These changes run the full
+suite. Other files that tests depend on without importing them (data read with
+`fs`, `.env` files, setup files with custom names) are not recognized: use
+`--all` when you change one.
+
 ## No related tests is not a failure — and not a pass either
 
 If changed files have no related tests (for example a README-only change),

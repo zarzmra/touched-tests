@@ -12,6 +12,7 @@ import {
   formatPlan,
   getStatus,
   parseTimeoutMs,
+  printable,
 } from "./index.js";
 
 interface CommonOpts {
@@ -60,7 +61,9 @@ export function createProgram(): Command {
             `Repository: ${status.root}\nBranch: ${status.branch}${status.base ? `\nBase: ${status.base}` : ""}${status.mergeBase ? `\nMerge base: ${status.mergeBase}` : ""}\nChanged files: ${status.changes.length}`,
           );
           for (const c of status.changes)
-            console.log(`  ${c.status}  ${c.from ? `${c.from} -> ` : ""}${c.path}`);
+            console.log(
+              `  ${c.status}  ${c.from ? `${printable(c.from)} -> ` : ""}${printable(c.path)}`,
+            );
         }
       } catch (err) {
         fail(err);

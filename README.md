@@ -25,6 +25,8 @@ full-suite fallback for `node --test`, which has no related-test selection.
   files your branch never touched; missing refs fail clearly (never fetches).
 - Deleted or renamed files run the full suite (related selection cannot see
   tests importing a file that no longer exists) instead of "nothing to run".
+- Project-wide files (`package.json`, lockfiles, `tsconfig*.json`, runner
+  configuration) and moved submodules also run the full suite.
 - Changes with no related tests (e.g. README only) exit 0 with an explicit
   warning and `noTestsFound: true` in JSON — distinct from tests failing.
 - Runner detection from dependencies, config files, and the test script;
@@ -74,7 +76,7 @@ Exit codes: `0` success, nothing to run, or no related tests (with warning;
 `1` tests failed, `2` invalid CLI usage/configuration, `3` git error (not a
 repo, missing reference, no merge base), `4` runner not detected/ambiguous,
 missing from `node_modules/.bin`, or empty full suite, `5` execution error
-or timeout, `130`/`143` interrupted by SIGINT/SIGTERM (forwarded to the
+or timeout, `130`/`143`/`129` interrupted by SIGINT/SIGTERM/SIGHUP (forwarded to the
 runner's process group). `--timeout <ms>` accepts an integer from 1 to
 86,400,000. See `docs/EXIT-CODES.md`.
 
@@ -136,7 +138,10 @@ binary, keeping changed filenames as separate argv entries on every platform.
 
 - Selection accuracy is the runner's module graph; dynamic dependencies can be
   missed. A selected run does not prove the full suite passes.
-- `node --test` projects always run the full suite (documented fallback).
+- `node --test` projects always run the full suite (documented fallback) with
+  Node's default file discovery: flags and patterns in the test script are not applied.
+- Files that tests read without importing them (fixtures, `.env`) do not select
+  those tests; use `--all`.
 - One runner per run; monorepo package filtering is Turborepo's job.
 - Jest does not index extensionless files, so a changed extensionless file
   selects no related tests there (reported explicitly, never a silent pass);

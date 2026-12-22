@@ -4,6 +4,30 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+### Fixed (second review)
+
+- A failing `git diff` or `git ls-files` (for example, a damaged index) was
+  read as "no changed files" and exited 0. It is now a git error (exit 3).
+- Changes to `package.json`, lockfiles, `tsconfig*.json` and Vitest, Vite, Jest
+  or Babel configuration run the full suite. Jest reported "no related tests"
+  (exit 0) for a configuration change that broke every test.
+- A moved submodule or an untracked nested repository runs the full suite.
+- Vitest exiting non-zero without a test summary (coverage threshold not met)
+  is a failure, not "no related tests".
+- Vitest 3's "No test files found, exiting with code 0" is recognized as "no
+  related tests", so `--fail-if-none` works with it.
+- After a timeout or a signal, children of the runner that ignore the signal
+  are killed too; SIGHUP is forwarded (exit 129). On Windows the whole process
+  tree is ended with `taskkill`.
+- More than 1 MiB of changed file names no longer fails with a git error.
+- `.cjs`, `.cts` and `.mts` configuration files are detected, so a second
+  runner configured that way is reported as ambiguous.
+
+### Security
+
+- Printed commands quote file names that a shell would execute, and control
+  characters in file and branch names are replaced with U+FFFD.
+
 ### CI
 
 - Each job now packs the package, installs the tarball into a clean project

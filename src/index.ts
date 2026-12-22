@@ -1,5 +1,5 @@
 import { spawn, spawnSync } from "node:child_process";
-import { accessSync, constants, existsSync, readFileSync } from "node:fs";
+import { accessSync, constants, existsSync, readFileSync, statSync } from "node:fs";
 import path from "node:path";
 
 /** Product name approved by the owner on 2026-12-21. */
@@ -98,14 +98,36 @@ export interface RunResult {
    * verified" from both "tests passed" and "tests failed".
    */
   noTestsFound: boolean;
-  /** Signal (SIGINT/SIGTERM) received by this process and forwarded to the runner, if any. */
+  /** Signal (SIGINT/SIGTERM/SIGHUP) received by this process and forwarded to the runner, if any. */
   signal: string | null;
 }
 
 function git(cwd: string, args: string[]): { status: number; stdout: string; stderr: string } {
-  const r = spawnSync("git", args, { cwd, encoding: "utf8", shell: false });
+  const r = spawnSync("git", args, {
+    cwd,
+    encoding: "utf8",
+    shell: false,
+    // The 1 MiB default would make a very large change set fail here, before
+    // the full-suite fallback can handle it.
+    maxBuffer: 512 * 1024 * 1024,
+  });
   if (r.error) throw new TouchedTestsError(`Could not run git: ${r.error.message}`, 3);
   return { status: r.status ?? 1, stdout: r.stdout ?? "", stderr: r.stderr ?? "" };
+}
+
+/**
+ * Output of a git command that must succeed. An ignored failure (a damaged
+ * index, for example) would look like "no changed files" and exit 0.
+ */
+function gitOutput(cwd: string, args: string[]): string {
+  const r = git(cwd, args);
+  if (r.status !== 0) {
+    throw new TouchedTestsError(
+      `git ${args[0]} failed, so the changed files are unknown: ${r.stderr.trim().split("\n")[0] || `exit ${r.status}`}`,
+      3,
+    );
+  }
+  return r.stdout;
 }
 
 export function parseNameStatus(text: string): Change[] {
@@ -182,23 +204,21 @@ export function getStatus(cwd: string, base?: string): RepoStatus {
       );
     }
     mergeBase = mb.stdout.trim();
-    changes = parseNameStatusZ(git(root, ["diff", "--name-status", "-M", "-z", mergeBase]).stdout);
+    changes = parseNameStatusZ(gitOutput(root, ["diff", "--name-status", "-M", "-z", mergeBase]));
   } else {
     const head = git(root, ["rev-parse", "--verify", "--quiet", "HEAD"]);
     changes =
       head.status === 0
-        ? parseNameStatusZ(git(root, ["diff", "--name-status", "-M", "-z", "HEAD"]).stdout)
+        ? parseNameStatusZ(gitOutput(root, ["diff", "--name-status", "-M", "-z", "HEAD"]))
         : [
-            ...parseNameStatusZ(
-              git(root, ["diff", "--name-status", "-M", "-z", "--cached"]).stdout,
-            ),
-            ...parseNameStatusZ(git(root, ["diff", "--name-status", "-M", "-z"]).stdout),
+            ...parseNameStatusZ(gitOutput(root, ["diff", "--name-status", "-M", "-z", "--cached"])),
+            ...parseNameStatusZ(gitOutput(root, ["diff", "--name-status", "-M", "-z"])),
           ];
   }
-  const untracked = git(root, ["ls-files", "--others", "--exclude-standard", "-z"])
-    .stdout.split("\0")
-    .filter(Boolean)
-    .filter((p) => !changes.some((c) => c.path === p))
+  const known = new Set(changes.map((c) => c.path));
+  const untracked = gitOutput(root, ["ls-files", "--others", "--exclude-standard", "-z"])
+    .split("\0")
+    .filter((p) => p && !known.has(p))
     .map((p): Change => ({ status: "added", path: p }));
   return {
     root,
@@ -208,6 +228,8 @@ export function getStatus(cwd: string, base?: string): RepoStatus {
     changes: [...changes, ...untracked],
   };
 }
+
+const CONFIG_EXTENSIONS = ["ts", "mts", "cts", "js", "mjs", "cjs"];
 
 export function detectRunners(root: string): RunnerId[] {
   const found: RunnerId[] = [];
@@ -236,10 +258,8 @@ export function detectRunners(root: string): RunnerId[] {
   if (
     deps["vitest"] ||
     hasConfig([
-      "vitest.config.ts",
-      "vitest.config.js",
-      "vitest.config.mjs",
-      "vitest.workspace.ts",
+      ...CONFIG_EXTENSIONS.map((ext) => `vitest.config.${ext}`),
+      ...CONFIG_EXTENSIONS.map((ext) => `vitest.workspace.${ext}`),
     ]) ||
     /\bvitest\b/.test(testScript)
   )
@@ -247,7 +267,7 @@ export function detectRunners(root: string): RunnerId[] {
   if (
     deps["jest"] ||
     pkg["jest"] !== undefined ||
-    hasConfig(["jest.config.ts", "jest.config.js", "jest.config.mjs", "jest.config.json"]) ||
+    hasConfig([...CONFIG_EXTENSIONS, "json"].map((ext) => `jest.config.${ext}`)) ||
     /\bjest\b/.test(testScript)
   )
     found.push("jest");
@@ -379,6 +399,25 @@ export function safeFileArg(filePath: string): string {
   return filePath.startsWith("-") ? `./${filePath}` : filePath;
 }
 
+/**
+ * Files that can change the result of every test without being imported by
+ * any: related-test selection cannot see that. Jest would report "no related
+ * tests" (exit 0) for a change that breaks the whole suite.
+ */
+const PROJECT_CONFIG =
+  /^(?:package(?:-lock)?\.json|npm-shrinkwrap\.json|pnpm-(?:lock|workspace)\.yaml|yarn\.lock|bun\.lockb?|[jt]sconfig(?:\..+)?\.json|(?:vitest|vite|jest|babel)\.(?:config|workspace)\.\w+|\.babelrc(?:\.\w+)?|\.swcrc)$/;
+function affectsEveryTest(root: string, file: string): "configuration" | "directory" | undefined {
+  if (PROJECT_CONFIG.test(path.posix.basename(file))) return "configuration";
+  // Git reports a moved submodule (or an untracked nested repository) as one
+  // path; the files that changed inside it are unknown here.
+  try {
+    if (statSync(path.join(root, file)).isDirectory()) return "directory";
+  } catch {
+    // not on disk
+  }
+  return undefined;
+}
+
 export interface PlanOptions {
   cwd?: string;
   base?: string;
@@ -390,7 +429,12 @@ export function buildPlan(options: PlanOptions = {}): Plan {
   const cwd = options.cwd ?? process.cwd();
   const status = getStatus(cwd, options.base);
   const runner = resolveRunner(status.root, options.runner);
-  const changedFiles = status.changes.filter((c) => c.status !== "deleted").map((c) => c.path);
+  const changedFiles = [
+    ...new Set(status.changes.filter((c) => c.status !== "deleted").map((c) => c.path)),
+  ];
+  const broad = changedFiles
+    .map((file) => ({ file, reason: affectsEveryTest(status.root, file) }))
+    .find((entry) => entry.reason !== undefined);
   const counts = {
     added: 0,
     modified: 0,
@@ -428,6 +472,14 @@ export function buildPlan(options: PlanOptions = {}): Plan {
     command = fullSuiteCommand();
     note =
       "Deleted or renamed files can break tests that import them, and related-test selection cannot see those tests from the remaining files. Running the full suite instead of reporting nothing to run.";
+  } else if (broad && runner !== "node") {
+    fullSuite = true;
+    strategy =
+      broad.reason === "configuration"
+        ? "full suite (project configuration changed)"
+        : "full suite (submodule or nested repository changed)";
+    command = fullSuiteCommand();
+    note = `${printable(broad.file)} can affect tests that do not import it, and related-test selection cannot see those tests. Running the full suite instead.`;
   } else if (runner === "vitest" || runner === "jest") {
     const related =
       runner === "vitest"
@@ -471,6 +523,21 @@ export function buildPlan(options: PlanOptions = {}): Plan {
   };
 }
 
+/** Control characters and bidi overrides in file names must not reach the terminal. */
+export function printable(text: string): string {
+  // eslint-disable-next-line no-control-regex -- matching control characters is the point
+  return text.replace(/[\x00-\x1f\x7f-\x9f\u2028\u2029\u202a-\u202e\u2066-\u2069]/g, "\uFFFD");
+}
+/**
+ * Quote one argument for display. A changed file named `$(command)` must not
+ * run anything when the printed command is pasted into a shell.
+ */
+function quoteForDisplay(arg: string): string {
+  const text = printable(arg);
+  if (/[$`"'!;&|<>*?()[\]{}#~]/.test(text)) return `'${text.replaceAll("'", "'\\''")}'`;
+  return /\s/.test(text) ? JSON.stringify(text) : text;
+}
+
 export function displayCommand(command: string[] | null, root: string): string {
   if (!command) return "(none)";
   return command
@@ -489,7 +556,7 @@ export function displayCommand(command: string[] | null, root: string): string {
         const rel = path.relative(root, part);
         if (rel && !rel.startsWith("..")) shown = rel;
       }
-      return /\s/.test(shown) ? JSON.stringify(shown) : shown;
+      return quoteForDisplay(shown);
     })
     .join(" ");
 }
@@ -499,7 +566,7 @@ export function formatPlan(plan: Plan, color = false): string {
   const lines = [
     paint("1", "touched-tests"),
     "Repository",
-    `  Branch: ${plan.branch}`,
+    `  Branch: ${printable(plan.branch)}`,
     ...(plan.base ? [`  Base: ${plan.base}`] : []),
     ...(plan.mergeBase ? [`  Merge base: ${plan.mergeBase}`] : []),
     "Changes",
@@ -528,16 +595,27 @@ const ANSI_PATTERN = /\x1b\[[0-9;]*m/g;
  * Did the runner report that no test was selected / exists, as opposed to
  * tests failing? Patterns are the runners' own messages (verified against
  * Jest 30 and Vitest 5), and a run summary must be absent so a failing test
- * that merely prints similar text is never reclassified.
+ * that merely prints similar text is never reclassified. The runner's exit
+ * code must agree too: Vitest exits non-zero without a summary when, for
+ * example, a coverage threshold fails, and that is a failure.
  */
-function detectNoTestsFound(runner: RunnerId, fullSuite: boolean, output: string): boolean {
+function detectNoTestsFound(
+  runner: RunnerId,
+  fullSuite: boolean,
+  output: string,
+  code: number | null,
+): boolean {
   const text = output.replace(ANSI_PATTERN, "");
   if (runner === "jest") {
     return /No tests found, exiting with code 1/.test(text) && !/Test Suites:/.test(text);
   }
   if (runner === "vitest") {
     if (fullSuite) return /No test files found, exiting with code 1/.test(text);
-    return /No affected test files found/.test(text) && !/Test Files\s/.test(text);
+    // "No affected test files found" (Vitest 5), "No test files found,
+    // exiting with code 0" (Vitest 3).
+    return (
+      code === 0 && /No (?:affected )?test files found/.test(text) && !/Test Files\s/.test(text)
+    );
   }
   // node --test exits 0 even when it discovers no tests.
   return fullSuite && /(?:ℹ tests 0\b|^# tests 0$)/m.test(text);
@@ -582,7 +660,20 @@ export async function executePlan(plan: Plan, options: ExecuteOptions = {}): Pro
     const killTree = (signal: NodeJS.Signals): void => {
       try {
         if (child.pid && process.platform !== "win32") process.kill(-child.pid, signal);
-        else child.kill(signal);
+        else if (child.pid && child.exitCode === null) {
+          // Windows has no process groups: end the tree while its root lives.
+          const taskkill = path.join(
+            process.env["SystemRoot"] ?? "C:\\Windows",
+            "System32",
+            "taskkill.exe",
+          );
+          const r = spawnSync(taskkill, ["/PID", String(child.pid), "/T", "/F"], {
+            stdio: "ignore",
+            shell: false,
+            timeout: 5000,
+          });
+          if (r.status !== 0) child.kill(signal);
+        }
       } catch {
         try {
           child.kill(signal);
@@ -590,6 +681,23 @@ export async function executePlan(plan: Plan, options: ExecuteOptions = {}): Pro
           // already gone
         }
       }
+    };
+    /**
+     * The runner can exit while something it started ignores the signal.
+     * Give the rest of the group a moment, then end it.
+     */
+    const reapGroup = async (): Promise<void> => {
+      if (!child.pid || process.platform === "win32") return;
+      const deadline = Date.now() + 1000;
+      while (Date.now() < deadline) {
+        try {
+          process.kill(-child.pid, 0);
+        } catch {
+          return; // nobody left
+        }
+        await new Promise((res) => setTimeout(res, 25));
+      }
+      killTree("SIGKILL");
     };
     let timedOut = false;
     let interruptedBy: NodeJS.Signals | null = null;
@@ -599,7 +707,7 @@ export async function executePlan(plan: Plan, options: ExecuteOptions = {}): Pro
       killTree("SIGTERM");
       killTimer = setTimeout(() => killTree("SIGKILL"), 2000);
     }, timeoutMs);
-    // Forward SIGINT/SIGTERM to the runner's process group. Without this,
+    // Forward SIGINT/SIGTERM/SIGHUP to the runner's process group. Without this,
     // Ctrl-C kills this process and leaves the detached runner orphaned.
     // A second signal escalates to SIGKILL.
     const onSignal = (signal: NodeJS.Signals): void => {
@@ -613,11 +721,14 @@ export async function executePlan(plan: Plan, options: ExecuteOptions = {}): Pro
     };
     const onSigint = (): void => onSignal("SIGINT");
     const onSigterm = (): void => onSignal("SIGTERM");
+    const onSighup = (): void => onSignal("SIGHUP");
+    process.on("SIGHUP", onSighup);
     process.on("SIGINT", onSigint);
     process.on("SIGTERM", onSigterm);
     const cleanup = (): void => {
       clearTimeout(timer);
       if (killTimer) clearTimeout(killTimer);
+      process.removeListener("SIGHUP", onSighup);
       process.removeListener("SIGINT", onSigint);
       process.removeListener("SIGTERM", onSigterm);
     };
@@ -653,11 +764,12 @@ export async function executePlan(plan: Plan, options: ExecuteOptions = {}): Pro
       if (settled) return;
       settled = true;
       cleanup();
-      const noTestsFound = detectNoTestsFound(plan.runner, plan.fullSuite, outputTail);
+      const noTestsFound = detectNoTestsFound(plan.runner, plan.fullSuite, outputTail, code);
       let exitCode: number;
       if (timedOut) exitCode = 5;
       else if (interruptedBy === "SIGINT") exitCode = 130;
       else if (interruptedBy === "SIGTERM") exitCode = 143;
+      else if (interruptedBy === "SIGHUP") exitCode = 129;
       else if (noTestsFound && !plan.fullSuite) {
         // Changed files with no related tests (e.g. README only): not a test
         // failure. Exit 0, but flagged so callers can warn that nothing was
@@ -671,7 +783,7 @@ export async function executePlan(plan: Plan, options: ExecuteOptions = {}): Pro
       else if (code === null)
         exitCode = 5; // runner died by a signal we did not send
       else exitCode = 1;
-      resolve({
+      const result: RunResult = {
         plan,
         executed: true,
         runnerExitCode: code,
@@ -680,7 +792,9 @@ export async function executePlan(plan: Plan, options: ExecuteOptions = {}): Pro
         timedOut,
         noTestsFound,
         signal: interruptedBy,
-      });
+      };
+      if (timedOut || interruptedBy) void reapGroup().then(() => resolve(result));
+      else resolve(result);
     });
   });
 }

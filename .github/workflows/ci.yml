@@ -25,9 +25,21 @@ jobs:
       # Force patched versions for vulnerable transitive dependencies.
       - name: Resolve vulnerable transitive dependencies
         run: |
-          pnpm audit --fix
+          cat > pnpm-workspace.yaml <<'EOF'
+          allowBuilds:
+            "@parcel/watcher": false
+          overrides:
+            "glob@>=9.0.0 <=14.0.5": "^14.0.9"
+            "minimatch@>=7.0.0 <=11.0.7": "^11.0.19"
+          EOF
           pnpm install --no-frozen-lockfile
-          git diff -- pnpm-lock.yaml pnpm-workspace.yaml
+          pnpm audit --audit-level=low
+          echo LOCKFILE_START
+          cat pnpm-lock.yaml
+          echo LOCKFILE_END
+          echo WORKSPACE_START
+          cat pnpm-workspace.yaml
+          echo WORKSPACE_END
       # Check the complete resolved dependency graph against the registry advisories.
       - run: pnpm audit --audit-level=low
       - run: pnpm check

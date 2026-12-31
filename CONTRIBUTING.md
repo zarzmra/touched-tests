@@ -1,32 +1,45 @@
 # Contributing to touched-tests
 
-## Requirements
+Thank you for wanting to improve smart test selection.
 
-- Node.js 24 or newer
-- pnpm 12.30.1 (see `packageManager` in package.json)
+## Before you start
 
-## Setup
+1. Read [CLA.md](CLA.md). Every pull request must include this sentence in the description:
 
-Fork and clone the repository, then:
+   > I have read CLA.md and I agree to it.
 
-```sh
-pnpm install --frozen-lockfile
-pnpm check
+2. Open an issue first for larger changes so we can align on direction.
+
+## Development setup
+
+```bash
+git clone https://github.com/zarzmra/touched-tests.git
+cd touched-tests
+pnpm install
+pnpm test
+pnpm lint
 ```
 
-## Development commands
+Use Node.js 20+ and pnpm. Keep changes focused: one concern per pull request.
 
-- `pnpm build` compiles TypeScript to `dist/`.
-- `pnpm test` runs the Vitest suite.
-- `pnpm coverage` runs tests with coverage.
-- `pnpm lint` and `pnpm format:check` enforce style (2 spaces, semicolons, double quotes).
+## Architecture guidelines
 
-## Pull requests
+- Keep the CLI layer thin. Core logic lives in pure modules under `src/`.
+- No secrets, tokens or environment-specific values hardcoded.
+- Configuration comes from CLI flags, config files or environment variables with clear defaults.
+- Tests must remain deterministic and free of network calls unless explicitly mocked.
+- Prefer small, composable functions over large classes.
 
-Keep changes focused, add tests for behavior changes, and make sure `pnpm check` passes.
-Use conventional commit prefixes (`feat:`, `fix:`, `docs:`, `test:`, `chore:`).
+## Pull request checklist
 
-## Reporting bugs
+- [ ] CLA sentence present in the PR body
+- [ ] Tests pass (`pnpm test`)
+- [ ] Lint passes
+- [ ] Documentation updated if behavior changed
+- [ ] No secrets or hardcoded credentials introduced
 
-Open an issue with the command you ran, expected and actual output, Node.js version,
-and operating system. Remove tokens, passwords, and other secrets from logs first.
+## Code of conduct
+
+See [CODE_OF_CONDUCT.md](CODE_OF_CONDUCT.md).
+
+Questions? Open a discussion or an issue.
